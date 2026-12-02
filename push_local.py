@@ -278,6 +278,19 @@ def print_status(dashboard_url, push_token):
     def when(ts):
         return datetime.datetime.fromtimestamp(ts, IST).strftime("%d %b %H:%M") if ts else ""
 
+    bk = st.get("backup") or {}
+    if bk.get("enabled") and bk.get("pending"):
+        print("  (waiting for the GitHub backup to finish...)")
+        for _ in range(12):
+            time.sleep(10)
+            try:
+                st = requests.get(f"{dashboard_url.rstrip('/')}/api/status",
+                                  headers={"X-Push-Token": push_token}, timeout=90).json()
+            except (requests.RequestException, ValueError):
+                break
+            bk = st.get("backup") or {}
+            if not bk.get("pending"):
+                break
     m, a, p, h, sa = st["main"], st["appinstall"], st["perf"], st["hierarchy"], st["sales"]
     lines = [
         ("Main L1 data (Performance)", m["loaded"], f"{m['rows']} L1s, pushed {when(m['at'])}"),
@@ -291,8 +304,20 @@ def print_status(dashboard_url, push_token):
     for name, ok, detail in lines:
         print(f"  [{'OK' if ok else 'MISSING'}] {name}{(' -- ' + detail) if ok else ''}")
         all_ok &= bool(ok)
-    print(f"  Server running since {when(st.get('server_started_at'))} IST. If it restarts (redeploy, or 15 idle "
-          f"minutes on the free plan without the keep-alive ping), everything above is wiped -- just run this again.")
+    if not bk:
+        print(f"  Server running since {when(st.get('server_started_at'))} IST.")
+    elif not bk.get("enabled"):
+        print(f"  Backup: OFF -- if the server restarts (redeploy, or 15 idle minutes on the free plan) everything "
+              f"above is wiped until you run this again. Set BACKUP_REPO + BACKUP_GITHUB_TOKEN on Render to fix that.")
+    elif bk.get("last_error"):
+        print(f"  Backup: FAILED ({bk['last_error']}). The data is live now but would be lost on a server restart.")
+    elif bk.get("last_ok_at"):
+        print(f"  Backup: saved to GitHub at {when(bk.get('last_ok_at'))} IST -- the dashboard will reload it by "
+              f"itself after any server restart.")
+    else:
+        print("  Backup: ON (nothing new saved in this run).")
+        if bk.get("restored_on_start"):
+            print(f"  (After its last restart the server reloaded: {', '.join(bk['restored_on_start'])}.)")
     if not h["loaded"] or not sa["loaded"]:
         print("  To restore the HC sheet / sales dump automatically next time, keep the latest files in the "
               "HC and SALES folders next to this script (or upload them on the dashboard page).")
