@@ -15,6 +15,16 @@ What it does:
      REDASH_QUERY_ID_LOCATION_SALES is set. Not needed any more: sales come
      from the sales dump you upload on the dashboard page.
 
+  5. HC sheet + sales dump (optional)   -> if you keep the latest files in
+     the "HC" and "SALES" folders next to this script (or point HC_FILE /
+     SALES_FILE at them), they are uploaded too, so one run restores the
+     whole dashboard even after Render has wiped it.
+
+At the start it wakes the dashboard up (Render's free plan sleeps after 15
+idle minutes and LOSES everything pushed/uploaded when it does), and at the
+end it asks the dashboard what it now holds and prints a short summary.
+Everything printed is also appended to push_log.txt next to this script.
+
 If a query's cached result in Redash is not from today, the script asks
 Redash to re-run it first and waits for it (up to REDASH_REFRESH_TIMEOUT
 seconds, default 900), so you always push today's numbers.
@@ -129,10 +139,80 @@ def fetch_from_redash(base_url, api_key, query_id):
     return _rows_of(qr)
 
 
+class _Tee:
+    """Print to the screen and append the same text to push_log.txt."""
+    def __init__(self, stream, path):
+        self.stream = stream
+        try:
+            self.f = open(path, "a", encoding="utf-8")
+        except OSError:
+            self.f = None
+
+    def write(self, text):
+        try:
+            self.stream.write(text)
+        except UnicodeEncodeError:
+            self.stream.write(text.encode("ascii", "replace").decode("ascii"))
+        if self.f:
+            self.f.write(text)
+            self.f.flush()
+
+    def flush(self):
+        self.stream.flush()
+
+
+def wake_dashboard(dashboard_url, wait_secs=240):
+    """Render's free plan sleeps after 15 idle minutes; the first request
+    then takes ~1 minute. Ping until it answers so pushes don't time out."""
+    url = f"{dashboard_url.rstrip('/')}/healthz"
+    started = time.time()
+    print(f"Waking the dashboard up ({url})...")
+    while True:
+        try:
+            r = requests.get(url, timeout=90)
+            if r.status_code == 200:
+                up = r.json().get("up_since")
+                if up:
+                    t = datetime.datetime.fromtimestamp(up, IST).strftime("%d %b %H:%M")
+                    print(f"  Dashboard is up (running since {t} IST).")
+                else:
+                    print("  Dashboard is up.")
+                return True
+            if r.status_code == 404:
+                print("  Dashboard is up (older version without /healthz).")
+                return True
+            print(f"  Got HTTP {r.status_code}, retrying...")
+        except requests.RequestException as e:
+            print(f"  Not answering yet ({e.__class__.__name__}), retrying...")
+        if time.time() - started > wait_secs:
+            print("  WARNING: dashboard didn't answer within "
+                  f"{wait_secs}s -- trying the pushes anyway.")
+            return False
+        time.sleep(10)
+
+
+def _post_with_retry(url, attempts=3, **kw):
+    """POST, retrying on a sleeping / restarting server (502/503/504 or no answer)."""
+    last = None
+    for i in range(attempts):
+        try:
+            resp = requests.post(url, **kw)
+            if resp.status_code not in (502, 503, 504):
+                return resp
+            last = f"HTTP {resp.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as e:
+            last = e.__class__.__name__
+        if i < attempts - 1:
+            print(f"  Server not ready ({last}) -- waiting 30s and retrying ({i + 2}/{attempts})...")
+            time.sleep(30)
+    raise RuntimeError(f"dashboard didn't accept the push after {attempts} tries ({last}). "
+                       f"A 502 here usually means the free server ran out of memory or was restarting.")
+
+
 def push_to_dashboard(dashboard_url, push_token, endpoint, body):
     url = f"{dashboard_url.rstrip('/')}{endpoint}"
     print(f"Pushing to: {url}")
-    resp = requests.post(url, json=body, headers={"X-Push-Token": push_token}, timeout=180)
+    resp = _post_with_retry(url, json=body, headers={"X-Push-Token": push_token}, timeout=300)
     if 400 <= resp.status_code < 500:
         # The server explains what's wrong (e.g. wrong query) -- show that
         # instead of a bare "400 Bad Request".
@@ -142,6 +222,81 @@ def push_to_dashboard(dashboard_url, push_token, endpoint, body):
             return {"ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
     resp.raise_for_status()
     return resp.json()
+
+
+def _newest_file(env_name, folder):
+    """HC_FILE / SALES_FILE if set, else the newest .xlsx/.xls/.csv in the folder."""
+    explicit = os.environ.get(env_name, "").strip().strip('"')
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+    here = os.path.dirname(os.path.abspath(__file__))
+    d = os.path.join(here, folder)
+    if not os.path.isdir(d):
+        return None
+    files = [os.path.join(d, f) for f in os.listdir(d)
+             if f.lower().endswith((".xlsx", ".xls", ".csv")) and not f.startswith("~$")]
+    return max(files, key=os.path.getmtime) if files else None
+
+
+def upload_file(dashboard_url, push_token, endpoint, path, label):
+    url = f"{dashboard_url.rstrip('/')}{endpoint}"
+    age = datetime.datetime.fromtimestamp(os.path.getmtime(path), IST).strftime("%d %b %H:%M")
+    print(f"Uploading {label}: {os.path.basename(path)} (saved {age}) -> {url}")
+    with open(path, "rb") as f:
+        data = f.read()
+    resp = _post_with_retry(url, files={"file": (os.path.basename(path), data)},
+                            headers={"X-Push-Token": push_token}, timeout=300)
+    if resp.status_code == 401:
+        print(f"  {label} upload refused (401). The dashboard is on an older version that only "
+              f"accepts this from the web page -- upload it there instead.")
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+    if body.get("ok"):
+        print(f"Success -- {label} uploaded.")
+        return True
+    print(f"  {label} upload failed: {body.get('error')}")
+    return False
+
+
+def print_status(dashboard_url, push_token):
+    """Ask the dashboard what it holds now and print a one-screen summary."""
+    try:
+        r = requests.get(f"{dashboard_url.rstrip('/')}/api/status",
+                         headers={"X-Push-Token": push_token}, timeout=90)
+        st = r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        st = None
+    print()
+    print("=== What the dashboard holds now ===")
+    if not st or not st.get("ok"):
+        print("  (couldn't read the status -- the dashboard may be on an older version)")
+        return True
+
+    def when(ts):
+        return datetime.datetime.fromtimestamp(ts, IST).strftime("%d %b %H:%M") if ts else ""
+
+    m, a, p, h, sa = st["main"], st["appinstall"], st["perf"], st["hierarchy"], st["sales"]
+    lines = [
+        ("Main L1 data (Performance)", m["loaded"], f"{m['rows']} L1s, pushed {when(m['at'])}"),
+        ("App Install", a["loaded"], f"{a['employees']} employees, pushed {when(a['at'])}"),
+        ("Weekly perf / 0 TP / Manager Review", p["loaded"] and p["has_zero_tp"],
+         f"{p['employees']} L1s, as of {p['as_of']}, pushed {when(p['at'])}" if p["loaded"] else ""),
+        ("HC sheet (L1 mapping, Activation)", h["loaded"], f"{h['rows']} employees, uploaded {when(h['at'])}"),
+        ("Sales dump (Activation, sales)", sa["loaded"], f"as of {sa['as_of']}, uploaded {when(sa['at'])}"),
+    ]
+    all_ok = True
+    for name, ok, detail in lines:
+        print(f"  [{'OK' if ok else 'MISSING'}] {name}{(' -- ' + detail) if ok else ''}")
+        all_ok &= bool(ok)
+    print(f"  Server running since {when(st.get('server_started_at'))} IST. If it restarts (redeploy, or 15 idle "
+          f"minutes on the free plan without the keep-alive ping), everything above is wiped -- just run this again.")
+    if not h["loaded"] or not sa["loaded"]:
+        print("  To restore the HC sheet / sales dump automatically next time, keep the latest files in the "
+              "HC and SALES folders next to this script (or upload them on the dashboard page).")
+    return all_ok
 
 
 APP_REQUIRED = ["glid", "meeting_id", "meeting_date", "week_start", "in_last_3_weeks",
@@ -196,6 +351,11 @@ def push_perf(base_url, api_key, query_id, dashboard_url, push_token):
 
 
 def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.stdout = _Tee(sys.stdout, os.path.join(here, "push_log.txt"))
+    sys.stderr = sys.stdout
+    print()
+    print(f"===== Run started {datetime.datetime.now(IST).strftime('%d %b %Y %H:%M')} IST =====")
     base_url = env_or_die("REDASH_BASE_URL")
     api_key = env_or_die("REDASH_API_KEY")
     query_id = env_or_die("REDASH_QUERY_ID")
@@ -205,6 +365,12 @@ def main():
     dashboard_url = env_or_die("DASHBOARD_URL")
     push_token = env_or_die("PUSH_TOKEN")
     failed = False
+    if not perf_query_id:
+        print("NOTE: REDASH_QUERY_ID_PERF is not set, so the weekly Performance tabs, 0 TP and "
+              "Manager Review will stay empty. Add  set REDASH_QUERY_ID_PERF=52358  to daily_push.bat.")
+
+    wake_dashboard(dashboard_url)
+    print()
 
     # --- 1. Main L1 performance query ---
     print("=== Main performance query ===")
@@ -270,8 +436,22 @@ def main():
                                         {"rows": location_rows})
             print("Success." if result2.get("ok") else f"Push failed: {result2.get('error')}")
 
+    # --- 5. HC sheet + sales dump from local folders (optional) ---
+    for env_name, folder, endpoint, label in (("HC_FILE", "HC", "/api/upload-hierarchy", "HC sheet"),
+                                              ("SALES_FILE", "SALES", "/api/upload-sales", "Sales dump")):
+        path = _newest_file(env_name, folder)
+        if path:
+            print()
+            print(f"=== {label} ===")
+            try:
+                failed |= not upload_file(dashboard_url, push_token, endpoint, path, label)
+            except Exception as e:
+                print(f"{label} upload failed: {e}")
+                failed = True
+
+    all_ok = print_status(dashboard_url, push_token)
     print()
-    print("Done. Remaining manual step: upload today's sales dump on the dashboard page.")
+    print("Done." if (all_ok and not failed) else "Done, with problems -- see the lines marked MISSING / failed above.")
     if failed:
         sys.exit(1)
 
