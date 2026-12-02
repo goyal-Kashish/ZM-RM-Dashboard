@@ -146,6 +146,103 @@ def dedupe_rows(rows):
 # ---------------------------------------------------------------------------
 # Disk persistence so a restart doesn't lose the last known-good data
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Off-server backup in a PRIVATE GitHub repo.
+# Render's free plan wipes this server's disk on every restart / redeploy /
+# sleep. With BACKUP_GITHUB_TOKEN + BACKUP_REPO set, every push/upload is also
+# saved (gzipped) to that repo, and on start-up anything missing locally is
+# downloaded from it -- so the dashboard keeps showing the last data until the
+# next push. Without those two env vars nothing changes.
+#   BACKUP_REPO          e.g. "goyal-Kashish/zm-rm-dashboard-data" (private!)
+#   BACKUP_GITHUB_TOKEN  fine-grained token: that one repo, Contents read/write
+#   BACKUP_BRANCH        optional, default "main"
+# ---------------------------------------------------------------------------
+import base64
+import requests as _rq
+
+BACKUP_REPO = os.environ.get("BACKUP_REPO", "").strip()
+BACKUP_TOKEN = os.environ.get("BACKUP_GITHUB_TOKEN", "").strip()
+BACKUP_BRANCH = os.environ.get("BACKUP_BRANCH", "main").strip() or "main"
+BACKUP_DELAY_SECS = 20          # wait for a burst of pushes/uploads to finish
+_backup = {"enabled": bool(BACKUP_REPO and BACKUP_TOKEN), "dirty": set(), "timer": None,
+           "last_ok_at": None, "last_error": None, "restored": [], "restore_error": None}
+_backup_lock = Lock()
+
+
+def _gh(method, path, **kw):
+    headers = kw.pop("headers", {})
+    headers.update({"Authorization": f"Bearer {BACKUP_TOKEN}",
+                    "X-GitHub-Api-Version": "2022-11-28"})
+    return _rq.request(method, f"https://api.github.com/repos/{BACKUP_REPO}/contents/{path}",
+                       headers=headers, timeout=120, **kw)
+
+
+def _backup_upload(local_path):
+    name = os.path.basename(local_path) + ".gz"
+    with open(local_path, "rb") as f:
+        blob = gzip.compress(f.read(), compresslevel=6)
+    sha = None
+    r = _gh("GET", name, params={"ref": BACKUP_BRANCH})
+    if r.status_code == 200:
+        sha = r.json().get("sha")
+    elif r.status_code != 404:
+        raise RuntimeError(f"GitHub GET {name}: HTTP {r.status_code} {r.text[:150]}")
+    body = {"message": f"backup {name}", "branch": BACKUP_BRANCH,
+            "content": base64.b64encode(blob).decode("ascii")}
+    if sha:
+        body["sha"] = sha
+    r = _gh("PUT", name, json=body)
+    if r.status_code not in (200, 201):
+        raise RuntimeError(f"GitHub PUT {name}: HTTP {r.status_code} {r.text[:150]}")
+
+
+def _backup_flush():
+    with _backup_lock:
+        paths, _backup["dirty"], _backup["timer"] = list(_backup["dirty"]), set(), None
+    for path in paths:
+        try:
+            if os.path.exists(path):
+                _backup_upload(path)
+            _backup["last_ok_at"] = time.time()
+            _backup["last_error"] = None
+        except Exception as e:
+            _backup["last_error"] = f"{os.path.basename(path)}: {e}"
+
+
+def _schedule_backup(path):
+    if not _backup["enabled"]:
+        return
+    from threading import Timer
+    with _backup_lock:
+        _backup["dirty"].add(path)
+        if _backup["timer"] is None:
+            t = Timer(BACKUP_DELAY_SECS, _backup_flush)
+            t.daemon = True
+            _backup["timer"] = t
+            t.start()
+
+
+def _restore_from_backup(paths):
+    """Download any cache file that is missing locally (fresh Render instance)."""
+    if not _backup["enabled"]:
+        return
+    for path in paths:
+        if os.path.exists(path):
+            continue
+        name = os.path.basename(path) + ".gz"
+        try:
+            r = _gh("GET", name, params={"ref": BACKUP_BRANCH},
+                    headers={"Accept": "application/vnd.github.raw"})
+            if r.status_code == 404:
+                continue
+            r.raise_for_status()
+            with open(path, "wb") as f:
+                f.write(gzip.decompress(r.content))
+            _backup["restored"].append(os.path.basename(path))
+        except Exception as e:
+            _backup["restore_error"] = f"{name}: {e}"
+
+
 def _load_disk_state():
     if os.path.exists(REDASH_CACHE_FILE):
         try:
@@ -196,6 +293,7 @@ def _save_redash_cache():
     try:
         with open(REDASH_CACHE_FILE, "w") as f:
             json.dump({"rows": _state["redash_rows"], "pushed_at": _state["redash_pushed_at"]}, f)
+        _schedule_backup(REDASH_CACHE_FILE)
     except Exception:
         pass
 
@@ -204,6 +302,7 @@ def _save_location_sales_cache():
     try:
         with open(LOCATION_SALES_CACHE_FILE, "w") as f:
             json.dump({"rows": _state["location_sales_rows"], "pushed_at": _state["location_sales_pushed_at"]}, f)
+        _schedule_backup(LOCATION_SALES_CACHE_FILE)
     except Exception:
         pass
 
@@ -216,6 +315,7 @@ def _save_hierarchy_cache():
                 "uploaded_at": _state["hierarchy_uploaded_at"],
                 "row_count": _state["hierarchy_row_count"],
             }, f)
+        _schedule_backup(HIERARCHY_CACHE_FILE)
     except Exception:
         pass
 
@@ -228,6 +328,8 @@ def _save_visit_log():
         pass
 
 
+_restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
+                      SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE])
 _load_disk_state()
 
 
@@ -378,6 +480,7 @@ def _save_json(path, data, uploaded_at):
     try:
         with open(path, "w") as f:
             json.dump({"data": data, "uploaded_at": uploaded_at}, f)
+        _schedule_backup(path)
     except Exception:
         pass
 
@@ -511,6 +614,9 @@ def api_status():
     return jsonify({
         "ok": True,
         "server_started_at": SERVER_STARTED_AT,
+        "backup": {"enabled": _backup["enabled"], "last_ok_at": _backup["last_ok_at"],
+                   "last_error": _backup["last_error"], "restored_on_start": _backup["restored"],
+                   "restore_error": _backup["restore_error"], "pending": len(_backup["dirty"])},
         "main": {"loaded": bool(_state["redash_rows"]), "rows": len(_state["redash_rows"] or []),
                  "at": _state["redash_pushed_at"] or None},
         "appinstall": {"loaded": _state["appinstall"] is not None, "at": _state["appinstall_uploaded_at"] or None,
