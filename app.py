@@ -37,6 +37,14 @@ DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 DASHBOARD_USERS_RAW = os.environ.get("DASHBOARD_USERS", "")
 _PUSH_ONLY_PATHS = {"/api/push-data", "/api/push-location-sales",
                     "/api/push-appinstall", "/api/push-perf"}   # each checks X-Push-Token itself
+# push_local.py may also call these with X-Push-Token instead of a login, so
+# one daily run can restore everything (HC sheet, sales dump, status check).
+_TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/status"}
+SERVER_STARTED_AT = time.time()
+
+
+def _push_token_ok():
+    return bool(PUSH_TOKEN) and request.headers.get("X-Push-Token", "") == PUSH_TOKEN
 
 
 def _parse_dashboard_users():
@@ -59,7 +67,9 @@ DASHBOARD_USERS = _parse_dashboard_users()
 
 @app.before_request
 def _require_dashboard_login():
-    if request.path in _PUSH_ONLY_PATHS:
+    if request.path in _PUSH_ONLY_PATHS or request.path == "/healthz":
+        return None
+    if request.path in _TOKEN_OR_LOGIN_PATHS and _push_token_ok():
         return None
     if not DASHBOARD_USERS:
         return None  # not configured yet -- don't accidentally lock everyone out
@@ -483,6 +493,37 @@ def push_perf():
         _save_json(PERF_CACHE_FILE, parsed, _state["perf_uploaded_at"])
     return jsonify({"ok": True, "employees": len(parsed["emp"]), "leads": len(parsed["leads"]),
                     "period_labels": parsed.get("period_labels")})
+
+
+@app.route("/healthz")
+def healthz():
+    """Tiny unauthenticated ping, for a keep-alive job (Render's free plan
+    sleeps after 15 idle minutes and wipes everything pushed/uploaded)."""
+    return jsonify({"ok": True, "up_since": SERVER_STARTED_AT})
+
+
+@app.route("/api/status")
+def api_status():
+    """What the server is holding right now (push_local.py prints this)."""
+    perf = _state["perf"] or {}
+    app_ = _state["appinstall"] or {}
+    sales = _state["sales"] or {}
+    return jsonify({
+        "ok": True,
+        "server_started_at": SERVER_STARTED_AT,
+        "main": {"loaded": bool(_state["redash_rows"]), "rows": len(_state["redash_rows"] or []),
+                 "at": _state["redash_pushed_at"] or None},
+        "appinstall": {"loaded": _state["appinstall"] is not None, "at": _state["appinstall_uploaded_at"] or None,
+                       "employees": len(app_.get("by_owner") or {})},
+        "perf": {"loaded": _state["perf"] is not None, "at": _state["perf_uploaded_at"] or None,
+                 "as_of": perf.get("as_of"), "employees": len(perf.get("emp") or {}),
+                 "has_zero_tp": bool((perf.get("stats") or {}).get("has_zero_tp")),
+                 "has_review": bool((perf.get("stats") or {}).get("has_review"))},
+        "hierarchy": {"loaded": _state["hierarchy_map"] is not None, "at": _state["hierarchy_uploaded_at"] or None,
+                      "rows": _state["hierarchy_row_count"]},
+        "sales": {"loaded": _state["sales"] is not None, "at": _state["sales_uploaded_at"] or None,
+                  "as_of": sales.get("as_of")},
+    })
 
 
 @app.route("/api/upload-appinstall-status")
