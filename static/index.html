@@ -308,7 +308,10 @@
   .tree-panel.rev-mode .tree-header, .tree-panel.rev-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(5, 110px);
   }
-  .tree-panel.act-mode .depth-3, .tree-panel.rev-mode .depth-3{ cursor:default; }
+  .tree-panel.ztp-mode .tree-header, .tree-panel.ztp-mode .tree-row{
+    grid-template-columns: minmax(220px,2fr) repeat(7, 95px);
+  }
+  .tree-panel.act-mode .depth-3, .tree-panel.rev-mode .depth-3, .tree-panel.ztp-mode .depth-3{ cursor:default; }
   .tree-panel.act-mode .depth-3:hover .name-cell{ text-decoration:none; }
   #act-tip{ position:fixed; z-index:50; display:none; max-width:340px; max-height:360px; overflow:hidden;
     background:#fff; border:1px solid var(--hairline); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.14);
@@ -632,7 +635,7 @@ function setView(v){
 
 // Dispatchers: everything that used to call renderTree()/renderFunnel()
 // now renders whichever view is active.
-function renderTree(){ if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') contentEl.innerHTML = ''; else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else renderPerfTree(); }
+function renderTree(){ if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else renderPerfTree(); }
 function renderFunnel(){ if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else renderPerfFunnel(); }
 
 function renderAll(){
@@ -1823,7 +1826,7 @@ function renderZtpView(){
   const panel = document.getElementById('funnel-panel');
   const stats = (dashboardData.perf_meta && dashboardData.perf_meta.stats) || {};
   if(!stats.has_zero_tp){
-    panel.innerHTML = `<div class="app-empty">No 0 TP data yet. It arrives with the daily <code>push_local.py</code> run (performance query 52358).</div>`;
+    panel.innerHTML = `<div class="app-empty">No 0 TP data on the server right now. Run <code>daily_push.bat</code> (it pushes performance query 52358); the summary at the end of the run shows what the dashboard holds.</div>`;
     return;
   }
   const tree = getFilteredTree();
@@ -1858,6 +1861,88 @@ function renderZtpView(){
     <p class="app-note"><b>0 TP %</b> = meetings where the L1 earned 0 approved TP ÷ all meetings. Lower is better. Not split by turnover.</p>`;
   panel.querySelectorAll('[data-employee]').forEach(el =>
     el.addEventListener('click', () => openEmployeeModal(el.dataset.employee)));
+}
+
+// 0 TP summary tree: ZM -> RM -> Location -> L2 (hover = L1s), with the
+// selected period plus the last 3 full weeks side by side.
+function ztpOf(nodeOrList, p){
+  const emps = Array.isArray(nodeOrList) ? nodeOrList : nodeEmployees(nodeOrList);
+  let meet = 0, zero = 0;
+  for(const e of emps){ const m = (e.metrics && e.metrics[p]) || {}; meet += m.total_meet || 0; zero += m.zero_tp_meet || 0; }
+  return { hc: emps.length, meet, zero, v: pctNum(zero, meet) };
+}
+function renderZtpTree(){
+  const stats = (dashboardData.perf_meta && dashboardData.perf_meta.stats) || {};
+  if(!stats.has_zero_tp){ contentEl.innerHTML = ''; return; }
+  const p = currentPeriod, tips = [], WKS = ['w3', 'w2', 'w1'];
+  const tree = Object.fromEntries(Object.entries(getFilteredTree()).filter(([k]) => !k.startsWith('(')));
+  const overall = ztpOf(Object.values(tree).flatMap(nodeEmployees), p).v;
+  const pc = (r, ref) => `<div class="num ${r.meet && ref !== null && r.v > ref ? 'bad' : ''}">${r.meet ? fmtP(r.v) : '—'}</div>`;
+  const wkRef = Object.fromEntries(WKS.map(w => [w, ztpOf(Object.values(tree).flatMap(nodeEmployees), w).v]));
+  const cells = src => { const r = ztpOf(src, p);
+    return `<div class="num">${fmtNum(r.hc)}</div><div class="num">${fmtNum(r.meet)}</div><div class="num">${fmtNum(r.zero)}</div>${pc(r, overall)}`
+      + WKS.map(w => pc(ztpOf(src, w), wkRef[w])).join(''); };
+  let html = `<div class="tree-panel ztp-mode">
+    <div class="tree-header"><div>Name</div><div class="num">Total L1</div><div class="num">Meetings</div>
+      <div class="num">0 TP Meetings</div><div class="num">0 TP %</div>
+      ${WKS.map(w => `<div class="num wk" title="0 TP % for ${escAttr(periodLabel(w))}">${escHtml(periodLabel(w).replace('Wk ', ''))}</div>`).join('')}</div>`;
+  const byHc = (obj) => Object.keys(obj).sort((a, b) => (obj[b].headcount - obj[a].headcount) || a.localeCompare(b));
+  for(const zm of byHc(tree)){
+    const zmNode = tree[zm], zmOpen = expanded.zm.has(zm);
+    html += `<div class="tree-row depth-0" data-toggle="zm" data-key="${escAttr(zm)}">
+      <div class="name-cell"><span class="caret">${zmOpen ? '▼' : '▶'}</span>${escHtml(zm)}</div>${cells(zmNode)}</div>`;
+    if(!zmOpen) continue;
+    for(const rm of byHc(zmNode.rm_children)){
+      const rmNode = zmNode.rm_children[rm], rmKey = zm + '||' + rm, rmOpen = expanded.rm.has(rmKey);
+      html += `<div class="tree-row depth-1" data-toggle="rm" data-key="${escAttr(rmKey)}">
+        <div class="name-cell"><span class="caret">${rmOpen ? '▼' : '▶'}</span>${escHtml(rm)}</div>${cells(rmNode)}</div>`;
+      if(!rmOpen) continue;
+      for(const loc of byHc(rmNode.location_children)){
+        const locNode = rmNode.location_children[loc], locKey = rmKey + '||' + loc, locOpen = expanded.loc.has(locKey);
+        html += `<div class="tree-row depth-2" data-toggle="loc" data-key="${escAttr(locKey)}">
+          <div class="name-cell"><span class="caret">${locOpen ? '▼' : '▶'}</span>${escHtml(loc)}</div>${cells(locNode)}</div>`;
+        if(!locOpen) continue;
+        const byMgr = new Map();
+        for(const e of locNode.employees){ const m = e.manager_name || '(No L2)'; if(!byMgr.has(m)) byMgr.set(m, []); byMgr.get(m).push(e); }
+        for(const [mgr, emps] of [...byMgr.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))){
+          tips.push({ title: mgr, list: emps.map(e => ({ name: e.name || e.id, ...ztpOf([e], p), wk: WKS.map(w => ztpOf([e], w)) }))
+            .sort((a, b) => b.meet - a.meet || String(a.name).localeCompare(String(b.name))) });
+          html += `<div class="tree-row depth-3" data-tip="${tips.length - 1}">
+            <div class="name-cell">${escHtml(mgr)} <span class="headcount-pill">(L2)</span></div>${cells(emps)}</div>`;
+        }
+      }
+    }
+  }
+  contentEl.innerHTML = html + `</div>`;
+  let tip = document.getElementById('act-tip');
+  if(!tip){ tip = document.createElement('div'); tip.id = 'act-tip'; document.body.appendChild(tip); }
+  tip.style.display = 'none';
+  contentEl.querySelectorAll('[data-tip]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      const d = tips[+el.dataset.tip]; if(!d) return;
+      tip.innerHTML = `<div class="t">${escHtml(d.title)} · 0 TP</div>
+        <table><tr><td><b>L1</b></td><td><b>${escHtml(periodLabel(p))}</b></td>${WKS.map(w => `<td><b>${escHtml(periodLabel(w).replace('Wk ', ''))}</b></td>`).join('')}</tr>
+        ${d.list.slice(0, 30).map(x => `<tr><td>${escHtml(x.name)}</td><td>${fmtNum(x.zero)} / ${fmtNum(x.meet)}${x.meet ? ` (${fmtP(x.v)})` : ''}</td>${x.wk.map(r => `<td>${r.meet ? fmtP(r.v) : '—'}</td>`).join('')}</tr>`).join('')}</table>
+        ${d.list.length > 30 ? `<div class="more">+${d.list.length - 30} more</div>` : ''}`;
+      tip.style.display = 'block';
+    });
+    el.addEventListener('mousemove', ev => {
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = ev.clientX + 14, y = ev.clientY + 14;
+      if(x + w > window.innerWidth - 8) x = ev.clientX - w - 14;
+      if(y + h > window.innerHeight - 8) y = Math.max(8, window.innerHeight - h - 8);
+      tip.style.left = x + 'px'; tip.style.top = y + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
+  contentEl.querySelectorAll('[data-toggle]').forEach(el => {
+    el.addEventListener('click', () => {
+      const level = el.dataset.toggle, key = el.dataset.key;
+      if(expanded[level].has(key)) expanded[level].delete(key); else expanded[level].add(key);
+      tip.style.display = 'none';
+      renderZtpTree();
+    });
+  });
 }
 
 // ---------------------------------------------------------------------
