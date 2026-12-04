@@ -623,7 +623,7 @@ def push_hl():
 HL_DUMP_HEADER = ["HL ID", "GLID", "HL Types", "HL Date", "Assigned Date", "Assigned Via",
                   "L1 ID", "L1 Name", "L2", "Location", "RM", "ZM",
                   "Met within 2 days", "Met within 14 days", "Meeting days since 1 Jul",
-                  "Met 2+ times", "First meeting after assignment"]
+                  "Met exactly 2 times", "First meeting after assignment"]
 
 
 @app.route("/api/hl-dump", methods=["POST"])
@@ -637,7 +637,7 @@ def hl_dump():
     ids = {normalize_id(x) for x in (body.get("ids") or [])}
     hl = _state["hl"]
     if not hl:
-        return jsonify({"ok": False, "error": "No Hot Leads data on the server yet."}), 404
+        return jsonify({"ok": False, "error": "No Top 3 HL data on the server yet."}), 404
     info = {}
     computed = get_computed(vertical=vertical)
     if computed:
@@ -659,10 +659,10 @@ def hl_dump():
         name, l2, loc, rm, zm = info.get(emp, ("", "", "", "", ""))
         w.writerow([hl_id, glid, types, hl_date, ad, "Direct assignment" if src == "direct" else "Company owner",
                     emp, name, l2, loc, rm, zm, "Yes" if m2 else "No", "Yes" if m14 else "No", md,
-                    "Yes" if md >= 2 else "No", first])
+                    "Yes" if md == 2 else "No", first])
         n += 1
     data = out.getvalue().encode("utf-8-sig")
-    fname = f"hot_leads_{'since_1_jul' if month == 'all' else month}.csv"
+    fname = f"top3_hl_{'since_1_jul' if month == 'all' else month}.csv"
     resp = Response(data, mimetype="text/csv")
     resp.headers["Content-Disposition"] = f'attachment; filename="{fname}"'
     resp.headers["X-Row-Count"] = str(n)
