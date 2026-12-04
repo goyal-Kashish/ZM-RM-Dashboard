@@ -66,16 +66,60 @@ def _to_date(v):
     try:
         return datetime.date.fromisoformat(s[:10])
     except ValueError:
-        return None
+        pass
+    # CSV exports: day-first Indian formats like 03-11-2026, 03/11/2026 10:22, 03-Nov-2026
+    head = s.split(" ")[0].split("T")[0]
+    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d %b %Y", "%d-%b-%y", "%d/%m/%y", "%d.%m.%Y"):
+        try:
+            return datetime.datetime.strptime(head if " " not in fmt else s[:11], fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _norm_text(v):
     return " ".join(str(v).strip().lower().split()) if v is not None else ""
 
 
+def _iter_csv_dicts(file_bytes, required):
+    import csv
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = file_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    sample = text[:20000]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    rd = csv.reader(io.StringIO(text), dialect)
+    header = next(rd, None)
+    if header is None:
+        raise ValueError("The uploaded file is empty.")
+    header = [str(h).strip() for h in header]
+    missing = [c for c in required if c not in header]
+    if missing:
+        raise ValueError(f"Uploaded sheet is missing expected column(s): {missing}")
+    idx = {name: header.index(name) for name in required}
+
+    def gen():
+        for row in rd:
+            if not row:
+                continue
+            yield {k: (row[i] if i < len(row) and row[i] != "" else None) for k, i in idx.items()}
+    return gen()
+
+
 def _iter_dicts(file_bytes, required):
-    """Stream an .xlsx as dicts keyed by header name. Tolerates rows that are
-    shorter than the header (openpyxl read-only mode can truncate them)."""
+    """Stream an .xlsx (or .csv) as dicts keyed by header name. Tolerates rows
+    that are shorter than the header (openpyxl read-only mode can truncate them)."""
+    if file_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("This is an old-format .xls file. Open it in Excel and Save As "
+                         ".xlsx (or CSV), then upload that.")
+    if file_bytes[:2] != b"PK":          # not a zip -> not .xlsx; treat as CSV text
+        return _iter_csv_dicts(file_bytes, required)
     from openpyxl import load_workbook
 
     wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
