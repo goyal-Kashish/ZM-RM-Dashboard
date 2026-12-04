@@ -620,10 +620,39 @@ def push_hl():
     return jsonify({"ok": True, "rows": len(parsed["rows"]), "employees": len(parsed["agg"])})
 
 
+def _hl_bucket(md):
+    """Meeting days since 1 Jul -> filter bucket '0' / '1' / '2' / '3' (3 = 3 or more)."""
+    try:
+        md = int(md or 0)
+    except (TypeError, ValueError):
+        md = 0
+    return str(min(max(md, 0), 3))
+
+
+def _hl_bucket_agg(hl):
+    """Per L1 x month (and 'all'): {bucket: [assigned, met <=2d, met <=14d]},
+    built from the stored rows so it works for data pushed by any version."""
+    if not hl:
+        return {}
+    cache = hl.get("_bucket_agg")
+    if cache is not None:
+        return cache
+    out = {}
+    for r in hl.get("rows") or []:
+        emp, ad, m2, m14, md = r[4], r[5], r[7], r[8], r[9]
+        b = _hl_bucket(md)
+        e = out.setdefault(emp, {})
+        for key in (ad[:7], "all"):
+            a = e.setdefault(key, {}).setdefault(b, [0, 0, 0])
+            a[0] += 1; a[1] += 1 if m2 else 0; a[2] += 1 if m14 else 0
+    hl["_bucket_agg"] = out
+    return out
+
+
 HL_DUMP_HEADER = ["HL ID", "GLID", "HL Types", "HL Date", "Assigned Date", "Assigned Via",
                   "L1 ID", "L1 Name", "L2", "Location", "RM", "ZM",
                   "Met within 2 days", "Met within 14 days", "Meeting days since 1 Jul",
-                  "Met exactly 2 times", "First meeting after assignment"]
+                  "First meeting after assignment"]
 
 
 @app.route("/api/hl-dump", methods=["POST"])
@@ -635,6 +664,7 @@ def hl_dump():
     month = str(body.get("month") or "all")
     vertical = body.get("vertical") or "all"
     ids = {normalize_id(x) for x in (body.get("ids") or [])}
+    buckets = {str(b) for b in (body.get("buckets") or [])} & {"0", "1", "2", "3"}
     hl = _state["hl"]
     if not hl:
         return jsonify({"ok": False, "error": "No Top 3 HL data on the server yet."}), 404
@@ -656,10 +686,12 @@ def hl_dump():
             continue
         if month != "all" and not ad.startswith(month):
             continue
+        if buckets and _hl_bucket(md) not in buckets:
+            continue
         name, l2, loc, rm, zm = info.get(emp, ("", "", "", "", ""))
         w.writerow([hl_id, glid, types, hl_date, ad, "Direct assignment" if src == "direct" else "Company owner",
                     emp, name, l2, loc, rm, zm, "Yes" if m2 else "No", "Yes" if m14 else "No", md,
-                    "Yes" if md == 2 else "No", first])
+                    first])
         n += 1
     data = out.getvalue().encode("utf-8-sig")
     fname = f"top3_hl_{'since_1_jul' if month == 'all' else month}.csv"
@@ -849,7 +881,9 @@ def api_dashboard_data():
         # App Install ones (3 weeks, last 3 weeks, MTD); otherwise WTD / MTD
         # straight from the main query.
         perf = _state["perf"]
-        payload["available_periods"] = (["wtd", "w3", "w2", "w1", "l3w", "mtd"] if perf
+        payload["available_periods"] = ((["wtd", "w3", "w2", "w1", "l3w"]
+                                         + (["pm"] if (perf.get("stats") or {}).get("has_pm") else [])
+                                         + ["mtd"]) if perf
                                         else ingest.available_periods(_state["redash_rows"], ["wtd", "mtd"]))
         payload["perf_period_labels"] = (perf or {}).get("period_labels", {})
         payload["l2_calls"] = ingest.l2_calls_by_name(perf)
@@ -869,7 +903,7 @@ def api_dashboard_data():
         payload["hl_meta"] = None if hl is None else {
             "uploaded_at": _state["hl_uploaded_at"], "as_of": hl.get("as_of"),
             "since": hl.get("since"), "months": hl.get("months", [])}
-        payload["hl_emp"] = (hl or {}).get("agg", {})
+        payload["hl_emp"] = _hl_bucket_agg(hl)
         payload["extras_report"] = computed.get("extras_report", {})
         payload["available_verticals"] = get_available_verticals(_state["redash_rows"])
         return gzip_json_response(payload)
