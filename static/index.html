@@ -311,7 +311,13 @@
   .tree-panel.ztp-mode .tree-header, .tree-panel.ztp-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(7, 95px);
   }
-  .tree-panel.act-mode .depth-3, .tree-panel.rev-mode .depth-3, .tree-panel.ztp-mode .depth-3{ cursor:default; }
+  .tree-panel.hl-mode .tree-header, .tree-panel.hl-mode .tree-row{
+    grid-template-columns: minmax(220px,2fr) repeat(8, 88px);
+  }
+  .hl-dl{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--navy); background:var(--navy); color:#fff;
+    border-radius:7px; padding:6px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  .hl-dl:disabled{ opacity:.6; cursor:wait; }
+  .tree-panel.act-mode .depth-3, .tree-panel.rev-mode .depth-3, .tree-panel.ztp-mode .depth-3, .tree-panel.hl-mode .depth-3{ cursor:default; }
   .tree-panel.act-mode .depth-3:hover .name-cell{ text-decoration:none; }
   #act-tip{ position:fixed; z-index:50; display:none; max-width:340px; max-height:360px; overflow:hidden;
     background:#fff; border:1px solid var(--hairline); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.14);
@@ -398,6 +404,7 @@
     <button type="button" data-view="ztp">0 TP</button>
     <button type="button" data-view="act">Activation</button>
     <button type="button" data-view="rev">Manager Review</button>
+    <button type="button" data-view="hl">Hot Leads</button>
   </div>
   <button type="button" id="ask-claude" class="ask-claude" title="Copies the data you're looking at (this tab, period and filters) and opens Claude. Paste it there and ask anything.">Ask Claude ↗</button>
   <div id="ask-claude-modal" class="ac-modal" hidden>
@@ -500,8 +507,10 @@ const APP_PERIOD_ORDER = ['awtd', 'aw3', 'aw2', 'aw1', 'al3w', 'amtd'];
 const APP_WEEKS = ['aw3', 'aw2', 'aw1'];
 const APP_KEYS = ['app_met', 'app_before', 'app_after', 'app_none'];
 let currentAppPeriod = 'aw1';       // latest full week
-try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev'].includes(v)) currentView = v; }catch(e){}
+try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl'].includes(v)) currentView = v; }catch(e){}
 let currentVertical = 'all';
+let currentHlPeriod = 'all';        // Hot Leads tab: 'all' (since 1 Jul) or 'YYYY-MM'
+try{ const v = localStorage.getItem('hl_period'); if(v) currentHlPeriod = v; }catch(e){}
 let dashboardData = null;
 let expanded = { zm: new Set(), rm: new Set(), loc: new Set() };
 let searchTerm = '';
@@ -599,18 +608,25 @@ function buildTabs(){
   let entries;
   if(currentView === 'app'){
     entries = APP_PERIOD_ORDER.map(p => [p, appPeriodLabel(p)]);
+  } else if(currentView === 'hl'){
+    const keys = hlPeriods();
+    if(!keys.includes(currentHlPeriod)) currentHlPeriod = 'all';
+    entries = keys.map(k => [k, hlPeriodLabel(k)]);
   } else {
     const keys = perfPeriods();
     if(!keys.includes(currentPeriod)) currentPeriod = keys[0];
     entries = keys.map(k => [k, periodLabel(k)]);
   }
-  const active = currentView === 'app' ? currentAppPeriod : currentPeriod;
+  const active = currentView === 'app' ? currentAppPeriod : currentView === 'hl' ? currentHlPeriod : currentPeriod;
   entries.forEach(([key,label]) => {
     const tab = document.createElement('div');
     tab.className = 'tab' + (key === active ? ' active' : '');
     tab.textContent = label;
     tab.addEventListener('click', () => {
-      if(currentView === 'app'){
+      if(currentView === 'hl'){
+        currentHlPeriod = key;
+        try{ localStorage.setItem('hl_period', key); }catch(e){}
+      } else if(currentView === 'app'){
         currentAppPeriod = key;
         if(APP_TO_PERF[key] && perfPeriods().includes(APP_TO_PERF[key])) currentPeriod = APP_TO_PERF[key];
       } else {
@@ -635,8 +651,8 @@ function setView(v){
 
 // Dispatchers: everything that used to call renderTree()/renderFunnel()
 // now renders whichever view is active.
-function renderTree(){ if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else renderPerfTree(); }
-function renderFunnel(){ if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else renderPerfFunnel(); }
+function renderTree(){ if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
+function renderFunnel(){ if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
 
 function renderAll(){
   buildTabs();
@@ -2191,6 +2207,11 @@ function acMetricSpec(view){
     return { p, label: periodLabel(p), cols: ['L1s', '1+ sales', 'Single %', '2+ sales', 'Multi %', 'Total sales', 'Annual sales'],
       vals: emps => { const a = activationOf(emps, p); return [a.hc, a.single, acPct(a.single, a.hc), a.multi, acPct(a.multi, a.hc), a.sales, Math.round(a.value)]; } };
   }
+  if(view === 'hl'){
+    const p = currentHlPeriod;
+    return { p, label: 'Hot Leads ' + hlPeriodLabel(p), cols: ['L1s', 'HL assigned', 'Met within 2 days', '+2 %', 'Met within 14 days', '+14 %', 'Met 2+ times', '2x %'],
+      vals: emps => { const r = hlOf(emps, p); return [r.hc, r.n, r.m2, acPct(r.m2, r.n), r.m14, acPct(r.m14, r.n), r.x2, acPct(r.x2, r.n)]; } };
+  }
   if(view === 'rev'){
     const p = currentPeriod;
     return { p, label: periodLabel(p), cols: ['L1s', 'Alone meetings', 'Reviewed by manager', 'Not reviewed', 'Review %'],
@@ -2214,7 +2235,7 @@ function acMetricSpec(view){
 }
 function buildClaudePrompt(){
   const view = currentView;
-  const viewName = { perf: 'Performance', app: 'App Install', ztp: '0 TP', act: 'Activation', rev: 'Manager Review' }[view] || view;
+  const viewName = { perf: 'Performance', app: 'App Install', ztp: '0 TP', act: 'Activation', rev: 'Manager Review', hl: 'Hot Leads' }[view] || view;
   const spec = acMetricSpec(view);
   const tree = Object.fromEntries(Object.entries(getFilteredTree()).filter(([k]) => !k.startsWith('(')));
   const all = Object.values(tree).flatMap(nodeEmployees);
@@ -2228,6 +2249,7 @@ function buildClaudePrompt(){
   const defs = {
     act: 'Single Activation % = L1s with 1+ sales / L1s mapped. Multi Activation % = L1s with 2+ sales / L1s mapped.',
     rev: 'Manager Review % = meetings the L1 did alone that the manager reviewed (status 1 or 2) / all meetings the L1 did alone. Meetings with a proforma or status 3/7 are excluded.',
+    hl: 'Hot Leads = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % / +14 % = HLs where the L1 met the GLID within 2 / 14 days of assignment. 2x % = HLs whose GLID had meetings on 2+ different days since 1 Jul. Meetings with a proforma or status 3/7 are excluded.',
     ztp: '0 TP % = meetings where the L1 earned 0 approved TP / all meetings (lower is better). Unapproved TP counts as 0, so the current week can look high.',
     app: 'Drive % = installed after the meeting / (installed after + not installed). Coverage % = (had app + installed after) / GLIDs met.',
     perf: 'Sales = sales from the uploaded sales dump. HP/HL = Hot Prospects + Top-3 HL leads (deduplicated). 0 TP % = meetings with 0 approved TP / all meetings.',
@@ -2315,6 +2337,215 @@ async function acCopy(text){
   document.getElementById('ac-close').addEventListener('click', () => { modal.hidden = true; });
   modal.addEventListener('click', ev => { if(ev.target === modal) modal.hidden = true; });
 })();
+
+// ---------------------------------------------------------------------
+// Hot Leads (since 1 Jul, Redash query 53046 via push_local.py): Top-3 HLs
+// assigned to each L1, met within 2 / 14 days of assignment, met 2+ times
+// (days with a meeting on that GLID since 1 Jul). Month = month of assignment.
+// ---------------------------------------------------------------------
+const HL_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function hlPeriods(){
+  const m = (dashboardData && dashboardData.hl_meta && dashboardData.hl_meta.months) || [];
+  return ['all', ...m];
+}
+function hlPeriodLabel(p){
+  if(p === 'all') return 'Since 1 Jul';
+  const [y, mo] = p.split('-').map(Number);
+  const now = new Date();
+  const cur = now.getFullYear() === y && now.getMonth() + 1 === mo;
+  return HL_MON[mo - 1] + (cur ? ' (MTD)' : '');
+}
+function hlOf(nodeOrList, p){
+  const emps = Array.isArray(nodeOrList) ? nodeOrList : nodeEmployees(nodeOrList);
+  const src = (dashboardData && dashboardData.hl_emp) || {};
+  const r = { hc: emps.length, n: 0, m2: 0, m14: 0, x2: 0 };
+  for(const e of emps){
+    const a = src[e.id] && src[e.id][p]; if(!a) continue;
+    r.n += a[0]; r.m2 += a[1]; r.m14 += a[2]; r.x2 += a[3];
+  }
+  r.p2 = pctNum(r.m2, r.n); r.p14 = pctNum(r.m14, r.n); r.px2 = pctNum(r.x2, r.n);
+  return r;
+}
+const HL_MIN_L2 = 20;   // HLs in an L2's team before it is ranked
+let hlBreakLevel = 'ZM';
+try{ const v = localStorage.getItem('hl_level'); if(['ZM', 'RM', 'Location'].includes(v)) hlBreakLevel = v; }catch(e){}
+function hlCls(v, ref){ return v === null || ref === null ? '' : (v < ref ? 'bad' : 'good'); }
+function hlTable(kind, rows, t, withSub){
+  if(!rows.length) return `<div class="multiselect-empty">Not enough data.</div>`;
+  return `<table class="lead-table act-table"><thead><tr><th>${kind}</th><th>HL Assigned</th><th>Met ≤2 days</th><th>+2 %</th><th>Met ≤14 days</th><th>+14 %</th><th>Met 2+ times</th><th>2x %</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.name)}</div>${withSub ? `<div class="lead-sub">${escHtml(r.sub)}</div>` : ''}</td>
+      <td>${fmtNum(r.n)}</td><td>${fmtNum(r.m2)}</td><td class="${hlCls(r.p2, t.p2)}">${fmtP(r.p2)}</td>
+      <td>${fmtNum(r.m14)}</td><td class="${hlCls(r.p14, t.p14)}">${fmtP(r.p14)}</td>
+      <td>${fmtNum(r.x2)}</td><td class="${hlCls(r.px2, t.px2)}">${fmtP(r.px2)}</td></tr>`).join('')}
+    </tbody></table>`;
+}
+function hlTree(){ return Object.fromEntries(Object.entries(getFilteredTree()).filter(([k]) => !k.startsWith('('))); }
+async function hlDownload(btn){
+  const ids = Object.values(hlTree()).flatMap(nodeEmployees).map(e => e.id);
+  const old = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
+  try{
+    const res = await fetch('/api/hl-dump', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month: currentHlPeriod, ids, vertical: currentVertical }) });
+    if(!res.ok){ btn.textContent = 'Download failed'; setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `hot_leads_${currentHlPeriod === 'all' ? 'since_1_jul' : currentHlPeriod}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    btn.textContent = `Downloaded ${fmtNum(+res.headers.get('X-Row-Count') || 0)} rows`;
+    setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500);
+  } catch(e){ btn.textContent = 'Download failed'; setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500); }
+}
+function renderHlView(){
+  const panel = document.getElementById('funnel-panel');
+  const meta = dashboardData.hl_meta;
+  if(!meta){
+    panel.innerHTML = `<div class="app-empty">No Hot Leads data on the server yet. Run <code>daily_push.bat</code> (it pushes Redash query 53046).</div>`;
+    return;
+  }
+  const p = currentHlPeriod, tree = hlTree();
+  const all = Object.values(tree).flatMap(nodeEmployees);
+  const t = hlOf(all, p);
+  const cards = [
+    { label: 'HL Assigned', value: fmtNum(t.n), sub: `to ${fmtNum(all.filter(e => (dashboardData.hl_emp[e.id] || {})[p]).length)} L1s · ${escHtml(hlPeriodLabel(p))}` },
+    { label: 'Met within 2 days (+2)', value: fmtP(t.p2), sub: `${fmtNum(t.m2)} of ${fmtNum(t.n)} HLs` },
+    { label: 'Met within 14 days (+14)', value: fmtP(t.p14), sub: `${fmtNum(t.m14)} of ${fmtNum(t.n)} HLs` },
+    { label: 'Met 2+ times since 1 Jul', value: fmtP(t.px2), sub: `${fmtNum(t.x2)} of ${fmtNum(t.n)} HLs` },
+  ];
+  const months = (meta.months || []).map(m => ({ name: hlPeriodLabel(m), sub: '', key: m, ...hlOf(all, m) }));
+  const level = hlBreakLevel, nodes = [];
+  for(const [zm, z] of Object.entries(tree)){
+    if(level === 'ZM'){ nodes.push([zm, z, '']); continue; }
+    for(const [rm, r] of Object.entries(z.rm_children)){
+      if(level === 'RM'){ nodes.push([rm, r, zm]); continue; }
+      for(const [loc, l] of Object.entries(r.location_children)) nodes.push([loc, l, rm]);
+    }
+  }
+  const rows = nodes.map(([name, node, sub]) => ({ name, sub, ...hlOf(node, p) }))
+    .filter(r => r.n > 0).sort((a, b) => b.p14 - a.p14 || b.n - a.n);
+  const g = new Map();
+  for(const z of Object.values(tree)) for(const r of Object.values(z.rm_children))
+    for(const [loc, l] of Object.entries(r.location_children)) for(const e of l.employees){
+      const mgr = e.manager_name; if(!mgr) continue;
+      if(!g.has(mgr)) g.set(mgr, { name: mgr, emps: [], locs: new Set() });
+      g.get(mgr).emps.push(e); g.get(mgr).locs.add(loc);
+    }
+  const l2all = [...g.values()].map(x => ({ name: x.name, ...hlOf(x.emps, p),
+    sub: `${[...x.locs].slice(0, 2).join(', ')}${x.locs.size > 2 ? ` +${x.locs.size - 2}` : ''}` }));
+  const l2el = l2all.filter(r => r.n >= HL_MIN_L2);
+  const best = [...l2el].sort((a, b) => b.p14 - a.p14 || b.n - a.n).slice(0, 5), bs = new Set(best);
+  const worst = [...l2el].sort((a, b) => a.p14 - b.p14 || b.n - a.n).filter(r => !bs.has(r)).slice(0, 5);
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="app-note" style="margin:0">Top-3 HLs assigned to L1s · data as of ${escHtml(meta.as_of || '')} · month = month of assignment</span>
+      <button type="button" class="hl-dl" id="hl-download">⬇ Download dump (${escHtml(hlPeriodLabel(p))})</button>
+    </div>
+    <div class="funnel-cards" style="margin-top:0">
+      ${cards.map(c => `<div class="funnel-card"><div class="label">${escHtml(c.label)}</div><div class="value">${c.value}</div><div class="app-note" style="margin-top:4px">${c.sub}</div></div>`).join('')}
+    </div>
+    <div class="lead-grid">
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>Month-wise</h2><span class="sub">HLs by month of assignment · red = below the since-1-Jul figure</span></div>
+        <div class="act-scroll">${hlTable('Month', months, hlOf(all, 'all'), false)}</div>
+      </div>
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>Hot Leads by ${level}</h2>
+          <span class="act-level">${['ZM', 'RM', 'Location'].map(l => `<button type="button" data-hl-level="${l}" class="${l === level ? 'active' : ''}">${l}</button>`).join('')}</span>
+          <span class="sub">${escHtml(hlPeriodLabel(p))} · sorted by +14 % · red = below overall</span></div>
+        <div class="act-scroll">${hlTable(level, rows, t, level !== 'ZM')}</div>
+      </div>
+    </div>
+    <div class="lead-grid">
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>L2s — Top 5 by +14 %</h2>
+          <span class="sub">${escHtml(hlPeriodLabel(p))} · ${l2el.length} of ${l2all.length} L2s ranked (min ${HL_MIN_L2} HLs in team)</span></div>
+        ${hlTable('L2', best, t, true)}
+      </div>
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>L2s — Bottom 5 by +14 %</h2>
+          <span class="sub">${escHtml(hlPeriodLabel(p))} · ties broken by HLs assigned</span></div>
+        ${hlTable('L2', worst, t, true)}
+      </div>
+    </div>
+    <p class="app-note"><b>HL Assigned</b> = Top-3 Hot Leads (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2 / +14</b> = the L1 had a meeting on that GLID from the assignment day up to 2 / 14 days after it. <b>Met 2+ times</b> = meetings on 2 or more different days on that GLID since 1 Jul. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s and month shown.</p>`;
+  panel.querySelector('#hl-download').addEventListener('click', ev => hlDownload(ev.currentTarget));
+  panel.querySelectorAll('[data-hl-level]').forEach(b => b.addEventListener('click', () => {
+    hlBreakLevel = b.dataset.hlLevel;
+    try{ localStorage.setItem('hl_level', hlBreakLevel); }catch(e){}
+    renderHlView();
+  }));
+}
+function renderHlTree(){
+  if(!dashboardData.hl_meta){ contentEl.innerHTML = ''; return; }
+  const p = currentHlPeriod, tips = [], tree = hlTree();
+  const t = hlOf(Object.values(tree).flatMap(nodeEmployees), p);
+  const cells = r => `<div class="num">${fmtNum(r.hc)}</div><div class="num">${fmtNum(r.n)}</div>
+    <div class="num">${fmtNum(r.m2)}</div><div class="num ${r.n ? hlCls(r.p2, t.p2) : ''}">${r.n ? fmtP(r.p2) : '—'}</div>
+    <div class="num">${fmtNum(r.m14)}</div><div class="num ${r.n ? hlCls(r.p14, t.p14) : ''}">${r.n ? fmtP(r.p14) : '—'}</div>
+    <div class="num">${fmtNum(r.x2)}</div><div class="num ${r.n ? hlCls(r.px2, t.px2) : ''}">${r.n ? fmtP(r.px2) : '—'}</div>`;
+  let html = `<div class="tree-panel hl-mode">
+    <div class="tree-header"><div>Name · ${escHtml(hlPeriodLabel(p))}</div><div class="num">Total L1</div><div class="num">HL Assigned</div>
+      <div class="num">Met ≤2 days</div><div class="num">+2 %</div><div class="num">Met ≤14 days</div><div class="num">+14 %</div>
+      <div class="num">Met 2+ times</div><div class="num">2x %</div></div>`;
+  const byHc = (obj) => Object.keys(obj).sort((a, b) => (obj[b].headcount - obj[a].headcount) || a.localeCompare(b));
+  for(const zm of byHc(tree)){
+    const zmNode = tree[zm], zmOpen = expanded.zm.has(zm);
+    html += `<div class="tree-row depth-0" data-toggle="zm" data-key="${escAttr(zm)}">
+      <div class="name-cell"><span class="caret">${zmOpen ? '▼' : '▶'}</span>${escHtml(zm)}</div>${cells(hlOf(zmNode, p))}</div>`;
+    if(!zmOpen) continue;
+    for(const rm of byHc(zmNode.rm_children)){
+      const rmNode = zmNode.rm_children[rm], rmKey = zm + '||' + rm, rmOpen = expanded.rm.has(rmKey);
+      html += `<div class="tree-row depth-1" data-toggle="rm" data-key="${escAttr(rmKey)}">
+        <div class="name-cell"><span class="caret">${rmOpen ? '▼' : '▶'}</span>${escHtml(rm)}</div>${cells(hlOf(rmNode, p))}</div>`;
+      if(!rmOpen) continue;
+      for(const loc of byHc(rmNode.location_children)){
+        const locNode = rmNode.location_children[loc], locKey = rmKey + '||' + loc, locOpen = expanded.loc.has(locKey);
+        html += `<div class="tree-row depth-2" data-toggle="loc" data-key="${escAttr(locKey)}">
+          <div class="name-cell"><span class="caret">${locOpen ? '▼' : '▶'}</span>${escHtml(loc)}</div>${cells(hlOf(locNode, p))}</div>`;
+        if(!locOpen) continue;
+        const byMgr = new Map();
+        for(const e of locNode.employees){ const m = e.manager_name || '(No L2)'; if(!byMgr.has(m)) byMgr.set(m, []); byMgr.get(m).push(e); }
+        for(const [mgr, emps] of [...byMgr.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))){
+          tips.push({ title: mgr, list: emps.map(e => ({ name: e.name || e.id, ...hlOf([e], p) }))
+            .sort((a, b) => b.n - a.n || String(a.name).localeCompare(String(b.name))) });
+          html += `<div class="tree-row depth-3" data-tip="${tips.length - 1}">
+            <div class="name-cell">${escHtml(mgr)} <span class="headcount-pill">(L2)</span></div>${cells(hlOf(emps, p))}</div>`;
+        }
+      }
+    }
+  }
+  contentEl.innerHTML = html + `</div>`;
+  let tip = document.getElementById('act-tip');
+  if(!tip){ tip = document.createElement('div'); tip.id = 'act-tip'; document.body.appendChild(tip); }
+  tip.style.display = 'none';
+  contentEl.querySelectorAll('[data-tip]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      const d = tips[+el.dataset.tip]; if(!d) return;
+      tip.innerHTML = `<div class="t">${escHtml(d.title)} · Hot Leads · ${escHtml(hlPeriodLabel(p))}</div>
+        <table><tr><td><b>L1</b></td><td><b>HL</b></td><td><b>+2</b></td><td><b>+14</b></td><td><b>2x</b></td></tr>
+        ${d.list.slice(0, 30).map(x => `<tr><td>${escHtml(x.name)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.m2)}</td><td>${fmtNum(x.m14)}</td><td>${fmtNum(x.x2)}</td></tr>`).join('')}</table>
+        ${d.list.length > 30 ? `<div class="more">+${d.list.length - 30} more</div>` : ''}`;
+      tip.style.display = 'block';
+    });
+    el.addEventListener('mousemove', ev => {
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = ev.clientX + 14, y = ev.clientY + 14;
+      if(x + w > window.innerWidth - 8) x = ev.clientX - w - 14;
+      if(y + h > window.innerHeight - 8) y = Math.max(8, window.innerHeight - h - 8);
+      tip.style.left = x + 'px'; tip.style.top = y + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
+  contentEl.querySelectorAll('[data-toggle]').forEach(el => {
+    el.addEventListener('click', () => {
+      const level = el.dataset.toggle, key = el.dataset.key;
+      if(expanded[level].has(key)) expanded[level].delete(key); else expanded[level].add(key);
+      tip.style.display = 'none';
+      renderHlTree();
+    });
+  });
+}
 
 // ---------------------------------------------------------------------
 // Manager Review: of the meetings an L1 did alone (withmgr_or_alone = 0),
