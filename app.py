@@ -935,7 +935,11 @@ def api_employee(employee_id):
 
 @app.route("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    # Always re-check the page, so a redeploy is picked up on the next load
+    # (an old cached page + new data shows NaN).
+    resp = send_from_directory(app.static_folder, "index.html", max_age=0)
+    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return resp
 
 
 if __name__ == "__main__":
