@@ -2239,7 +2239,7 @@ function acMetricSpec(view){
   }
   if(view === 'hl'){
     const p = currentHlPeriod;
-    return { p, label: 'Top 3 HL ' + hlPeriodLabel(p), cols: ['L1s', 'HL assigned', 'Met within 2 days', '+2 %', 'Met within 14 days', '+14 %'],
+    return { p, label: 'Top 3 HL ' + hlPeriodLabel(p), cols: ['L1s', 'HL assigned', 'Met within 2 days', '+2 %', 'Converted within 14 days', '14D conv %'],
       vals: emps => { const r = hlOf(emps, p); return [r.hc, r.n, r.m2, acPct(r.m2, r.n), r.m14, acPct(r.m14, r.n)]; } };
   }
   if(view === 'rev'){
@@ -2279,7 +2279,7 @@ function buildClaudePrompt(){
   const defs = {
     act: 'Single Activation % = L1s with 1+ sales / L1s mapped. Multi Activation % = L1s with 2+ sales / L1s mapped.',
     rev: 'Manager Review % = meetings the L1 did alone that the manager reviewed (status 1 or 2) / all meetings the L1 did alone. Meetings with a proforma or status 3/7 are excluded.',
-    hl: 'Top 3 HL = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % / +14 % = HLs where the L1 met the GLID within 2 / 14 days of assignment. Meetings-since-1-Jul filter in use: ' + hlBucketText() + '. Meetings with a proforma or status 3/7 are excluded.',
+    hl: 'Top 3 HL = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % = HLs where the L1 met the GLID within 2 days of assignment. 14D conv % = HLs whose GLID had a valid sale (sales dump, any vertical) within 14 days of assignment. Meetings-since-1-Jul filter in use: ' + hlBucketText() + '. Meetings with a proforma or status 3/7 are excluded.',
     ztp: '0 TP % = meetings where the L1 earned 0 approved TP / all meetings (lower is better). Unapproved TP counts as 0, so the current week can look high.',
     app: 'Drive % = installed after the meeting / (installed after + not installed). Coverage % = (had app + installed after) / GLIDs met.',
     perf: 'Sales = sales from the uploaded sales dump. HP/HL = Hot Prospects + Top-3 HL leads (deduplicated). 0 TP % = meetings with 0 approved TP / all meetings.',
@@ -2428,6 +2428,7 @@ function setupHlMeetFilter(){
 function hlOf(nodeOrList, p){
   const emps = Array.isArray(nodeOrList) ? nodeOrList : nodeEmployees(nodeOrList);
   const src = (dashboardData && dashboardData.hl_emp) || {};
+  // m14 / p14 = CONVERTED (valid sale) within 14 days of assignment, computed on the server from the sales dump.
   const r = { hc: emps.length, n: 0, m2: 0, m14: 0 };
   const bs = hlBucketsActive();
   for(const e of emps){
@@ -2443,7 +2444,7 @@ try{ const v = localStorage.getItem('hl_level'); if(['ZM', 'RM', 'Location'].inc
 function hlCls(v, ref){ return v === null || ref === null ? '' : (v < ref ? 'bad' : 'good'); }
 function hlTable(kind, rows, t, withSub){
   if(!rows.length) return `<div class="multiselect-empty">Not enough data.</div>`;
-  return `<table class="lead-table act-table"><thead><tr><th>${kind}</th><th>HL Assigned</th><th>Met ≤2 days</th><th>+2 %</th><th>Met ≤14 days</th><th>+14 %</th></tr></thead><tbody>
+  return `<table class="lead-table act-table"><thead><tr><th>${kind}</th><th>HL Assigned</th><th>Met ≤2 days</th><th>+2 %</th><th>Converted ≤14 days</th><th>14D conv %</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.name)}</div>${withSub ? `<div class="lead-sub">${escHtml(r.sub)}</div>` : ''}</td>
       <td>${fmtNum(r.n)}</td><td>${fmtNum(r.m2)}</td><td class="${hlCls(r.p2, t.p2)}">${fmtP(r.p2)}</td>
       <td>${fmtNum(r.m14)}</td><td class="${hlCls(r.p14, t.p14)}">${fmtP(r.p14)}</td></tr>`).join('')}
@@ -2480,7 +2481,7 @@ function renderHlView(){
   const cards = [
     { label: 'HL Assigned', value: fmtNum(t.n), sub: `to ${fmtNum(all.filter(e => hlOf([e], p).n > 0).length)} L1s · ${escHtml(hlPeriodLabel(p))}${escHtml(hlBucketSub())}` },
     { label: 'Met within 2 days (+2)', value: fmtP(t.p2), sub: `${fmtNum(t.m2)} of ${fmtNum(t.n)} HLs` },
-    { label: 'Met within 14 days (+14)', value: fmtP(t.p14), sub: `${fmtNum(t.m14)} of ${fmtNum(t.n)} HLs` },
+    { label: 'Converted within 14 days (14D conv)', value: fmtP(t.p14), sub: `${fmtNum(t.m14)} of ${fmtNum(t.n)} HLs` },
   ];
   const months = (meta.months || []).map(m => ({ name: hlPeriodLabel(m), sub: '', key: m, ...hlOf(all, m) }));
   const level = hlBreakLevel, nodes = [];
@@ -2507,7 +2508,7 @@ function renderHlView(){
   const worst = [...l2el].sort((a, b) => a.p14 - b.p14 || b.n - a.n).filter(r => !bs.has(r)).slice(0, 5);
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
-      <span class="app-note" style="margin:0">Top 3 HLs assigned to L1s · data as of ${escHtml(meta.as_of || '')} · month = month of assignment${escHtml(hlBucketSub())}</span>
+      <span class="app-note" style="margin:0">Top 3 HLs assigned to L1s · data as of ${escHtml(meta.as_of || '')} · month = month of assignment${escHtml(hlBucketSub())}${meta.sales_loaded ? ` · conversions from the sales dump (${escHtml(meta.sales_from || '')} to ${escHtml(meta.sales_to || '')})` : ' · <b style="color:var(--bad, #c0392b)">no sales dump with sale dates yet: upload / re-push the sales dump to see 14D conversion</b>'}</span>
       <button type="button" class="hl-dl" id="hl-download">⬇ Download dump (${escHtml(hlPeriodLabel(p))})</button>
     </div>
     <div class="funnel-cards" style="margin-top:0">
@@ -2521,23 +2522,23 @@ function renderHlView(){
       <div class="funnel-col">
         <div class="funnel-header"><h2>Top 3 HL by ${level}</h2>
           <span class="act-level">${['ZM', 'RM', 'Location'].map(l => `<button type="button" data-hl-level="${l}" class="${l === level ? 'active' : ''}">${l}</button>`).join('')}</span>
-          <span class="sub">${escHtml(hlPeriodLabel(p))} · sorted by +14 % · red = below overall</span></div>
+          <span class="sub">${escHtml(hlPeriodLabel(p))} · sorted by 14D conv % · red = below overall</span></div>
         <div class="act-scroll">${hlTable(level, rows, t, level !== 'ZM')}</div>
       </div>
     </div>
     <div class="lead-grid">
       <div class="funnel-col">
-        <div class="funnel-header"><h2>L2s — Top 5 by +14 %</h2>
+        <div class="funnel-header"><h2>L2s — Top 5 by 14D conv %</h2>
           <span class="sub">${escHtml(hlPeriodLabel(p))} · ${l2el.length} of ${l2all.length} L2s ranked (min ${HL_MIN_L2} HLs in team)</span></div>
         ${hlTable('L2', best, t, true)}
       </div>
       <div class="funnel-col">
-        <div class="funnel-header"><h2>L2s — Bottom 5 by +14 %</h2>
+        <div class="funnel-header"><h2>L2s — Bottom 5 by 14D conv %</h2>
           <span class="sub">${escHtml(hlPeriodLabel(p))} · ties broken by HLs assigned</span></div>
         ${hlTable('L2', worst, t, true)}
       </div>
     </div>
-    <p class="app-note"><b>HL Assigned</b> = Top 3 HLs (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2 / +14</b> = the L1 had a meeting on that GLID from the assignment day up to 2 / 14 days after it. <b>Meetings since 1 Jul</b> filter (top bar) = number of different days the assigned L1 met that GLID since 1 Jul (0, 1, 2, 3+); it applies to every number here and to the dump. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s, month and meeting filter shown.</p>`;
+    <p class="app-note"><b>HL Assigned</b> = Top 3 HLs (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2</b> = the L1 had a meeting on that GLID from the assignment day up to 2 days after it. <b>14D conv</b> = the GLID had a valid sale (uploaded sales dump, any vertical) from the assignment day up to 14 days after it${meta.sales_from ? ` — the sales dump covers ${escHtml(meta.sales_from)} to ${escHtml(meta.sales_to || '')}, so HLs assigned before that can't show a conversion` : ''}. <b>Meetings since 1 Jul</b> filter (top bar) = number of different days the assigned L1 met that GLID since 1 Jul (0, 1, 2, 3+); it applies to every number here and to the dump. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s, month and meeting filter shown.</p>`;
   panel.querySelector('#hl-download').addEventListener('click', ev => hlDownload(ev.currentTarget));
   panel.querySelectorAll('[data-hl-level]').forEach(b => b.addEventListener('click', () => {
     hlBreakLevel = b.dataset.hlLevel;
@@ -2554,7 +2555,7 @@ function renderHlTree(){
     <div class="num">${fmtNum(r.m14)}</div><div class="num ${r.n ? hlCls(r.p14, t.p14) : ''}">${r.n ? fmtP(r.p14) : '—'}</div>`;
   let html = `<div class="tree-panel hl-mode">
     <div class="tree-header"><div>Name · ${escHtml(hlPeriodLabel(p))}</div><div class="num">Total L1</div><div class="num">HL Assigned</div>
-      <div class="num">Met ≤2 days</div><div class="num">+2 %</div><div class="num">Met ≤14 days</div><div class="num">+14 %</div></div>`;
+      <div class="num">Met ≤2 days</div><div class="num">+2 %</div><div class="num">Conv ≤14 days</div><div class="num">14D conv %</div></div>`;
   const byHc = (obj) => Object.keys(obj).sort((a, b) => (obj[b].headcount - obj[a].headcount) || a.localeCompare(b));
   for(const zm of byHc(tree)){
     const zmNode = tree[zm], zmOpen = expanded.zm.has(zm);
@@ -2590,7 +2591,7 @@ function renderHlTree(){
     el.addEventListener('mouseenter', () => {
       const d = tips[+el.dataset.tip]; if(!d) return;
       tip.innerHTML = `<div class="t">${escHtml(d.title)} · Top 3 HL · ${escHtml(hlPeriodLabel(p))}</div>
-        <table><tr><td><b>L1</b></td><td><b>HL</b></td><td><b>+2</b></td><td><b>+14</b></td></tr>
+        <table><tr><td><b>L1</b></td><td><b>HL</b></td><td><b>+2</b></td><td><b>14D conv</b></td></tr>
         ${d.list.slice(0, 30).map(x => `<tr><td>${escHtml(x.name)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.m2)}</td><td>${fmtNum(x.m14)}</td></tr>`).join('')}</table>
         ${d.list.length > 30 ? `<div class="more">+${d.list.length - 30} more</div>` : ''}`;
       tip.style.display = 'block';
