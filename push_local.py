@@ -238,6 +238,27 @@ def _newest_file(env_name, folder):
     return max(files, key=os.path.getmtime) if files else None
 
 
+def push_sales_file(dashboard_url, push_token, path):
+    """Read the sales dump HERE (a 6-month file is too slow for the free
+    server) and send only the crunched numbers. Falls back to a plain upload
+    if the dashboard is on an older version."""
+    age = datetime.datetime.fromtimestamp(os.path.getmtime(path), IST).strftime("%d %b %H:%M")
+    print(f"Reading sales dump: {os.path.basename(path)} (saved {age})")
+    import ingest
+    with open(path, "rb") as f:
+        parsed = ingest.parse_sales_dump(f.read())
+    st = parsed["stats"]
+    print(f"  {st.get('sales_kept', 0)} sales kept, sale dates {parsed.get('first_sale_date')} to {parsed['as_of']}")
+    result = push_to_dashboard(dashboard_url, push_token, "/api/push-sales", {"parsed": parsed})
+    if result.get("ok"):
+        print("Success -- Sales dump updated.")
+        return True
+    if "404" in str(result.get("error", "")) or "Not Found" in str(result.get("error", "")):
+        return upload_file(dashboard_url, push_token, "/api/upload-sales", path, "Sales dump")
+    print(f"  Sales dump push failed: {result.get('error')}")
+    return False
+
+
 def upload_file(dashboard_url, push_token, endpoint, path, label):
     url = f"{dashboard_url.rstrip('/')}{endpoint}"
     age = datetime.datetime.fromtimestamp(os.path.getmtime(path), IST).strftime("%d %b %H:%M")
@@ -538,7 +559,10 @@ def main():
             print()
             print(f"=== {label} ===")
             try:
-                failed |= not upload_file(dashboard_url, push_token, endpoint, path, label)
+                if label == "Sales dump":
+                    failed |= not push_sales_file(dashboard_url, push_token, path)
+                else:
+                    failed |= not upload_file(dashboard_url, push_token, endpoint, path, label)
             except Exception as e:
                 print(f"{label} upload failed: {e}")
                 failed = True
