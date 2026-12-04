@@ -3093,7 +3093,17 @@ salesUploadBtn.addEventListener('click', async () => {
   if(!file){ alert('Choose the sales dump (.xlsx) first.'); return; }
   salesUploadBtn.disabled = true; salesUploadBtn.textContent = 'Uploading…';
   try{
-    const payload = await postFile('/api/upload-sales', file);
+    let payload = await postFile('/api/upload-sales', file);
+    // Big dumps (e.g. 6 months) are read in the background: wait for it.
+    const started = Date.now();
+    while(payload.ok && payload.processing){
+      salesUploadBtn.textContent = `Processing… ${Math.round((Date.now() - started) / 1000)}s`;
+      await new Promise(r => setTimeout(r, 3000));
+      const s = await (await fetch('/api/upload-sales-status')).json();
+      if(s.state === 'done') payload = s.result;
+      else if(s.state === 'error') payload = { ok: false, error: s.error };
+      else if(s.state !== 'processing') payload = { ok: false, error: 'the server restarted while reading the file -- try again' };
+    }
     if(!payload.ok){ alert('Upload failed: ' + payload.error); }
     else { salesFileInput.value = ''; await fetchDashboard(false); }
   } catch(e){
