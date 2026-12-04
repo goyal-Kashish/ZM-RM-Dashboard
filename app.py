@@ -37,10 +37,10 @@ DASHBOARD_USERNAME = os.environ.get("DASHBOARD_USERNAME", "")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 DASHBOARD_USERS_RAW = os.environ.get("DASHBOARD_USERS", "")
 _PUSH_ONLY_PATHS = {"/api/push-data", "/api/push-location-sales",
-                    "/api/push-appinstall", "/api/push-perf", "/api/push-hl"}   # each checks X-Push-Token itself
+                    "/api/push-appinstall", "/api/push-perf", "/api/push-hl", "/api/push-sales"}   # each checks X-Push-Token itself
 # push_local.py may also call these with X-Push-Token instead of a login, so
 # one daily run can restore everything (HC sheet, sales dump, status check).
-_TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/status"}
+_TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/upload-sales-status", "/api/status"}
 SERVER_STARTED_AT = time.time()
 
 
@@ -501,23 +501,77 @@ def _invalidate():
     _state["_company_headcount_by_rm_location"] = None
 
 
-@app.route("/api/upload-sales", methods=["POST"])
-def upload_sales():
-    file_bytes, err = _read_upload()
-    if err:
-        return err
-    try:
-        parsed = ingest.parse_sales_dump(file_bytes)
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"Couldn't parse sales dump: {e}"}), 400
+def _store_sales(parsed):
     with _lock:
         _state["sales"] = parsed
         _state["sales_uploaded_at"] = time.time()
         _invalidate()
         _save_json(SALES_CACHE_FILE, parsed, _state["sales_uploaded_at"])
-    return jsonify({"ok": True, "as_of": parsed["as_of"], "stats": parsed["stats"],
-                    "out_of_scope_verticals": parsed["out_of_scope_verticals"],
-                    "unknown_turnover_values": parsed["unknown_turnover_values"]})
+
+
+def _sales_result(parsed):
+    return {"ok": True, "as_of": parsed["as_of"], "stats": parsed["stats"],
+            "first_sale_date": parsed.get("first_sale_date"),
+            "out_of_scope_verticals": parsed["out_of_scope_verticals"],
+            "unknown_turnover_values": parsed["unknown_turnover_values"]}
+
+
+_sales_job = {"state": "idle"}
+
+
+def _run_sales_job(file_bytes):
+    """A 6-month sales export can take longer to read than a web request is
+    allowed (gunicorn kills it at 30 s), so it is parsed in the background."""
+    try:
+        parsed = ingest.parse_sales_dump(file_bytes)
+        _store_sales(parsed)
+        _sales_job.update({"state": "done", "result": _sales_result(parsed), "finished_at": time.time()})
+    except Exception as e:
+        _sales_job.update({"state": "error", "error": f"Couldn't parse sales dump: {e}"})
+
+
+@app.route("/api/upload-sales", methods=["POST"])
+def upload_sales():
+    file_bytes, err = _read_upload()
+    if err:
+        return err
+    if _sales_job.get("state") == "processing":
+        return jsonify({"ok": False, "error": "A sales dump is already being processed -- wait a minute."}), 409
+    _sales_job.clear()
+    _sales_job.update({"state": "processing", "started_at": time.time()})
+    t = Thread(target=_run_sales_job, args=(file_bytes,), daemon=True)
+    t.start()
+    t.join(20)                 # small files finish inside the request, as before
+    if _sales_job["state"] == "done":
+        return jsonify(_sales_job["result"])
+    if _sales_job["state"] == "error":
+        return jsonify({"ok": False, "error": _sales_job["error"]}), 400
+    return jsonify({"ok": True, "processing": True})
+
+
+@app.route("/api/upload-sales-status")
+def upload_sales_status():
+    return jsonify(_sales_job)
+
+
+@app.route("/api/push-sales", methods=["POST"])
+def push_sales():
+    """Sales dump already parsed on the laptop (push_local.py) -- the server
+    does no Excel reading at all."""
+    if not PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "Server has no PUSH_TOKEN configured"}), 500
+    if request.headers.get("X-Push-Token", "") != PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    payload = request.get_json(force=True, silent=True) or {}
+    parsed = payload.get("parsed")
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("by_claimer"), dict) \
+            or not isinstance(parsed.get("glid_last_sale"), dict):
+        return jsonify({"ok": False, "error": "Expected JSON body like {\"parsed\": {\"by_claimer\": {...}, ...}}"}), 400
+    parsed.setdefault("out_of_scope_verticals", {})
+    parsed.setdefault("unknown_turnover_values", {})
+    parsed.setdefault("stats", {})
+    _store_sales(parsed)
+    return jsonify(_sales_result(parsed))
 
 
 _appinstall_job = {"state": "idle"}
