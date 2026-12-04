@@ -158,7 +158,7 @@ METRIC_FIELDS = {
 # Week / last-3-weeks periods fed by the companion "L1 performance by period"
 # query (+ the sales dump). Their column names follow the WTD ones with "wtd"
 # swapped for the period key, e.g. combined_total_wtd -> combined_total_w1.
-WEEK_PERIODS = ["w1", "w2", "w3", "l3w"]
+WEEK_PERIODS = ["w1", "w2", "w3", "l3w", "pm"]   # pm = previous calendar month
 for _p in WEEK_PERIODS:
     METRIC_FIELDS[_p] = {k: (v.replace("wtd", _p) if v else v) for k, v in METRIC_FIELDS["wtd"].items()}
     METRIC_FIELDS[_p].update({
@@ -403,7 +403,7 @@ def tree_payload(result):
     }
 
 
-EMPLOYEE_SUMMARY_PERIODS = ["wtd", "mtd", "w1", "w2", "w3", "l3w"]
+EMPLOYEE_SUMMARY_PERIODS = ["wtd", "mtd", "w1", "w2", "w3", "l3w", "pm"]
 
 
 TALKTIME_FIELD_BY_PERIOD = {
@@ -411,6 +411,7 @@ TALKTIME_FIELD_BY_PERIOD = {
     "mtd": "avg_tt_hhmmss_mtd",
     "m1": "avg_tt_hhmmss_m1",
     "w1": "avg_tt_hhmmss_w1", "w2": "avg_tt_hhmmss_w2", "w3": "avg_tt_hhmmss_w3", "l3w": "avg_tt_hhmmss_l3w",
+    "pm": "avg_tt_hhmmss_pm",
 }
 
 
