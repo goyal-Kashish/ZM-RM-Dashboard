@@ -1,4 +1,5 @@
 import os
+import datetime
 import io
 import json
 import time
@@ -629,30 +630,54 @@ def _hl_bucket(md):
     return str(min(max(md, 0), 3))
 
 
+def _hl_sale_within(glid, ad, days=14):
+    """First valid sale date on the GLID from the assignment day up to `days`
+    days after it (from the uploaded sales dump, any vertical), else ''."""
+    sales = _state.get("sales") or {}
+    dates = (sales.get("glid_sale_dates") or {}).get(normalize_id(glid))
+    if not dates or len(ad) < 10:
+        return ""
+    try:
+        end = (datetime.date.fromisoformat(ad[:10]) + datetime.timedelta(days=days)).isoformat()
+    except ValueError:
+        return ""
+    for d in dates:            # sorted ascending
+        if d > end:
+            break
+        if d >= ad[:10]:
+            return d
+    return ""
+
+
+_HL_AGG_CACHE = {"key": None, "val": None}
+
+
 def _hl_bucket_agg(hl):
-    """Per L1 x month (and 'all'): {bucket: [assigned, met <=2d, met <=14d]},
-    built from the stored rows so it works for data pushed by any version."""
+    """Per L1 x month (and 'all'): {bucket: [assigned, met <=2d, converted <=14d]},
+    built from the stored rows + the sales dump, so it works for data pushed by
+    any version and follows every new sales upload."""
     if not hl:
         return {}
-    cache = hl.get("_bucket_agg")
-    if cache is not None:
-        return cache
+    key = (id(hl), _state.get("sales_uploaded_at"))
+    if _HL_AGG_CACHE["key"] == key:
+        return _HL_AGG_CACHE["val"]
     out = {}
     for r in hl.get("rows") or []:
-        emp, ad, m2, m14, md = r[4], r[5], r[7], r[8], r[9]
+        glid, emp, ad, m2, md = r[1], r[4], r[5], r[7], r[9]
         b = _hl_bucket(md)
+        c14 = 1 if _hl_sale_within(glid, ad) else 0
         e = out.setdefault(emp, {})
-        for key in (ad[:7], "all"):
-            a = e.setdefault(key, {}).setdefault(b, [0, 0, 0])
-            a[0] += 1; a[1] += 1 if m2 else 0; a[2] += 1 if m14 else 0
-    hl["_bucket_agg"] = out
+        for k in (ad[:7], "all"):
+            a = e.setdefault(k, {}).setdefault(b, [0, 0, 0])
+            a[0] += 1; a[1] += 1 if m2 else 0; a[2] += c14
+    _HL_AGG_CACHE.update(key=key, val=out)
     return out
 
 
 HL_DUMP_HEADER = ["HL ID", "GLID", "HL Types", "HL Date", "Assigned Date", "Assigned Via",
                   "L1 ID", "L1 Name", "L2", "Location", "RM", "ZM",
-                  "Met within 2 days", "Met within 14 days", "Meeting days since 1 Jul",
-                  "First meeting after assignment"]
+                  "Met within 2 days", "Met within 14 days", "Converted within 14 days", "Sale date",
+                  "Meeting days since 1 Jul", "First meeting after assignment"]
 
 
 @app.route("/api/hl-dump", methods=["POST"])
@@ -688,10 +713,11 @@ def hl_dump():
             continue
         if buckets and _hl_bucket(md) not in buckets:
             continue
+        sale14 = _hl_sale_within(glid, ad)
         name, l2, loc, rm, zm = info.get(emp, ("", "", "", "", ""))
         w.writerow([hl_id, glid, types, hl_date, ad, "Direct assignment" if src == "direct" else "Company owner",
-                    emp, name, l2, loc, rm, zm, "Yes" if m2 else "No", "Yes" if m14 else "No", md,
-                    first])
+                    emp, name, l2, loc, rm, zm, "Yes" if m2 else "No", "Yes" if m14 else "No",
+                    "Yes" if sale14 else "No", sale14, md, first])
         n += 1
     data = out.getvalue().encode("utf-8-sig")
     fname = f"top3_hl_{'since_1_jul' if month == 'all' else month}.csv"
@@ -902,7 +928,10 @@ def api_dashboard_data():
         hl = _state["hl"]
         payload["hl_meta"] = None if hl is None else {
             "uploaded_at": _state["hl_uploaded_at"], "as_of": hl.get("as_of"),
-            "since": hl.get("since"), "months": hl.get("months", [])}
+            "since": hl.get("since"), "months": hl.get("months", []),
+            "sales_loaded": bool((_state["sales"] or {}).get("glid_sale_dates")),
+            "sales_from": (_state["sales"] or {}).get("first_sale_date"),
+            "sales_to": (_state["sales"] or {}).get("as_of")}
         payload["hl_emp"] = _hl_bucket_agg(hl)
         payload["extras_report"] = computed.get("extras_report", {})
         payload["available_verticals"] = get_available_verticals(_state["redash_rows"])
