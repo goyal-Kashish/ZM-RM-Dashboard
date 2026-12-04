@@ -297,6 +297,8 @@ def print_status(dashboard_url, push_token):
         ("App Install", a["loaded"], f"{a['employees']} employees, pushed {when(a['at'])}"),
         ("Weekly perf / 0 TP / Manager Review", p["loaded"] and p["has_zero_tp"],
          f"{p['employees']} L1s, as of {p['as_of']}, pushed {when(p['at'])}" if p["loaded"] else ""),
+        ("Hot Leads (since 1 Jul)", (st.get("hl") or {}).get("loaded"),
+         f"{(st.get('hl') or {}).get('rows')} HL assignments, pushed {when((st.get('hl') or {}).get('at'))}"),
         ("HC sheet (L1 mapping, Activation)", h["loaded"], f"{h['rows']} employees, uploaded {when(h['at'])}"),
         ("Sales dump (Activation, sales)", sa["loaded"], f"as of {sa['as_of']}, uploaded {when(sa['at'])}"),
     ]
@@ -375,6 +377,61 @@ def push_perf(base_url, api_key, query_id, dashboard_url, push_token):
     return False
 
 
+HL_REQUIRED = ["hl_id", "glid", "hl_type", "hl_date", "employee_id", "assign_date",
+               "assign_source", "met_2d", "met_14d", "meet_days_since_jul"]
+
+
+def parse_hl_rows(rows):
+    """Hot Leads since 1 Jul -> compact rows (for the dump) + per-L1 counts by
+    month of assignment: [assigned, met within 2 days, within 14 days, met 2+ times]."""
+    def i(v):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return 0
+    out, agg, months = [], {}, set()
+    for r in rows:
+        emp = str(i(r.get("employee_id")))
+        ad = str(r.get("assign_date") or "")[:10]
+        if emp == "0" or len(ad) < 7:
+            continue
+        m2, m14, md = i(r.get("met_2d")), i(r.get("met_14d")), i(r.get("meet_days_since_jul"))
+        x2 = 1 if md >= 2 else 0
+        out.append([i(r.get("hl_id")), i(r.get("glid")), str(r.get("hl_type") or ""),
+                    str(r.get("hl_date") or "")[:10], emp, ad, str(r.get("assign_source") or ""),
+                    m2, m14, md, str(r.get("first_meet_after_assign") or "")[:10]])
+        month = ad[:7]
+        months.add(month)
+        e = agg.setdefault(emp, {})
+        for key in (month, "all"):
+            a = e.setdefault(key, [0, 0, 0, 0])
+            a[0] += 1; a[1] += m2; a[2] += m14; a[3] += x2
+    return {"as_of": datetime.datetime.now(IST).strftime("%Y-%m-%d"),
+            "since": "2026-07-01", "months": sorted(months),
+            "cols": ["hl_id", "glid", "hl_type", "hl_date", "employee_id", "assign_date",
+                     "assign_source", "met_2d", "met_14d", "meet_days_since_jul", "first_meet_after_assign"],
+            "rows": out, "agg": agg}
+
+
+def push_hl(base_url, api_key, query_id, dashboard_url, push_token):
+    rows = fetch_from_redash(base_url, api_key, query_id)
+    if not rows:
+        print("WARNING: Hot Leads query returned 0 rows. Not pushing.")
+        return False
+    missing = [c for c in HL_REQUIRED if c not in rows[0]]
+    if missing:
+        print(f"ERROR: Hot Leads query is missing columns {missing}.")
+        return False
+    parsed = parse_hl_rows(rows)
+    print(f"  {len(parsed['rows'])} HL assignments, {len(parsed['agg'])} L1s, months {parsed['months']}")
+    result = push_to_dashboard(dashboard_url, push_token, "/api/push-hl", {"parsed": parsed})
+    if result.get("ok"):
+        print(f"Success -- Hot Leads updated ({result['rows']} HL assignments).")
+        return True
+    print(f"Push failed: {result.get('error')}")
+    return False
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     sys.stdout = _Tee(sys.stdout, os.path.join(here, "push_log.txt"))
@@ -386,6 +443,8 @@ def main():
     query_id = env_or_die("REDASH_QUERY_ID")
     app_query_id = os.environ.get("REDASH_QUERY_ID_APP_INSTALL", "").strip()
     perf_query_id = os.environ.get("REDASH_QUERY_ID_PERF", "").strip()
+    # Hot Leads tab: Redash query 53046 unless daily_push.bat says otherwise ("0" = skip)
+    hl_query_id = os.environ.get("REDASH_QUERY_ID_HL", "53046").strip()
     location_sales_query_id = os.environ.get("REDASH_QUERY_ID_LOCATION_SALES", "").strip()
     dashboard_url = env_or_die("DASHBOARD_URL")
     push_token = env_or_die("PUSH_TOKEN")
@@ -449,6 +508,16 @@ def main():
             failed |= not push_perf(base_url, api_key, perf_query_id, dashboard_url, push_token)
         except Exception as e:
             print(f"Performance-by-period push failed: {e}")
+            failed = True
+
+    # --- 3b. Hot Leads since 1 Jul ---
+    if hl_query_id and hl_query_id != "0":
+        print()
+        print("=== Hot Leads query ===")
+        try:
+            failed |= not push_hl(base_url, api_key, hl_query_id, dashboard_url, push_token)
+        except Exception as e:
+            print(f"Hot Leads push failed: {e}")
             failed = True
 
     # --- 4. Location-level sales query (optional, legacy) ---
