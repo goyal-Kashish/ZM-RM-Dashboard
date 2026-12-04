@@ -38,13 +38,13 @@ SALES_VERTICAL_IDS = {
 TURNOVER_UNDER = {"0 - 40 l", "40 l - 1.5 cr"}
 TURNOVER_OVER = {"1.5 - 5 cr", "5 - 25 cr", "25 - 100 cr", "100 - 500 cr", "> 500 cr"}
 
-SALES_PERIODS = ["wtd", "mtd", "w1", "w2", "w3", "l3w"]
+SALES_PERIODS = ["wtd", "mtd", "w1", "w2", "w3", "l3w", "pm"]
 # Order of the counters stored per (claimer, period); mapped to the logical
 # metric names used everywhere in dashboard_logic.
 SALES_KEYS = ["sales_count", "sales_value", "sales_count_under", "sales_value_under",
               "sales_count_over", "sales_value_over"]
 
-APP_PERIODS = ["awtd", "aw1", "aw2", "aw3", "al3w", "amtd"]
+APP_PERIODS = ["awtd", "aw1", "aw2", "aw3", "al3w", "apm", "amtd"]
 APP_KEYS = ["app_met", "app_before", "app_after", "app_none"]
 
 
@@ -117,6 +117,7 @@ def _sales_periods_for(d, as_of):
         out.append("mtd")
     if prev_month_start <= d < month_start:
         out.append("m1")
+        out.append("pm")      # previous calendar month (dashboard period)
     # Last 3 full Mon-Sun weeks (w1 = most recent) and the three combined.
     for i, key in enumerate(("w1", "w2", "w3")):
         start = monday - datetime.timedelta(days=7 * (i + 1))
@@ -244,9 +245,12 @@ def parse_appinstall_rows(row_iter, as_of=None):
     """
     as_of = as_of or ist_today()
     this_monday = as_of - datetime.timedelta(days=as_of.weekday())
+    month_start = as_of.replace(day=1)
+    prev_month_start = (month_start - datetime.timedelta(days=1)).replace(day=1)
     stats = Counter()
     first = {}   # (period_key, glid, vertical) -> (meeting_date, meeting_id, employee_id, location, install_date)
     weeks = set()
+    min_md = None
 
     def _mid(v):
         try:
@@ -263,6 +267,8 @@ def parse_appinstall_rows(row_iter, as_of=None):
             stats["dropped_bad_row"] += 1
             continue
         vid = normalize_id(r["vertical_id"])
+        if min_md is None or md < min_md:
+            min_md = md
         keys = []
         if _norm_text(r["in_last_3_weeks"]) == "yes":
             ws = _to_date(r["week_start"])
@@ -276,6 +282,10 @@ def parse_appinstall_rows(row_iter, as_of=None):
         # cover it, but its meeting window does).
         if this_monday <= md < as_of:
             keys.append("awtd")
+        # Previous calendar month (needs the query window to start on the 1st
+        # of last month).
+        if prev_month_start <= md < month_start:
+            keys.append("apm")
         if not keys:
             stats["outside_periods"] += 1
             continue
@@ -286,10 +296,18 @@ def parse_appinstall_rows(row_iter, as_of=None):
             if cur is None or cand[:2] < cur[:2]:
                 first[key] = cand
 
+    # Previous month only if the query window really reaches back to its 1st
+    # (older query versions start ~3 weeks back -> a partial month; drop it).
+    pm_covered = min_md is not None and min_md <= prev_month_start + datetime.timedelta(days=3)
+    if not pm_covered:
+        first = {k: v for k, v in first.items() if k[0] != "apm"}
+
     # Most recent complete week = aw1, then aw2, aw3.
     week_order = sorted(weeks, reverse=True)[:3]
     week_key_to_period = {"wk:" + w.isoformat(): f"aw{i + 1}" for i, w in enumerate(week_order)}
     labels = {"awtd": "WTD", "al3w": "Last 3 weeks", "amtd": "MTD"}
+    if pm_covered:
+        labels["apm"] = prev_month_start.strftime("%b")
     for i, w in enumerate(week_order):
         end = w + datetime.timedelta(days=6)
         if w.month == end.month:
@@ -299,7 +317,7 @@ def parse_appinstall_rows(row_iter, as_of=None):
 
     by_owner = {}
     for (k, glid, vid), (md, _m, eid, loc, inst) in first.items():
-        p = week_key_to_period.get(k, k if k in ("awtd", "al3w", "amtd") else None)
+        p = week_key_to_period.get(k, k if k in ("awtd", "al3w", "amtd", "apm") else None)
         if p is None:
             continue
         rec = by_owner.get(eid)
@@ -482,7 +500,7 @@ def available_periods(rows, candidates):
 # has a valid sale in the uploaded sales dump on/after the lead's anchor date
 # (same rule the old query used against ar_receipts).
 # ---------------------------------------------------------------------------
-PERF_PERIODS = ["wtd", "w1", "w2", "w3", "l3w", "mtd"]
+PERF_PERIODS = ["wtd", "w1", "w2", "w3", "l3w", "mtd", "pm"]
 PERF_EMP_KEYS = ["total_meet", "fresh_meet", "followup_meet", "self_meet", "with_mgr_meet",
                  "working_days", "total_meet_under", "followup_meet_under", "with_mgr_meet_under",
                  "total_meet_over", "followup_meet_over", "with_mgr_meet_over",
@@ -504,7 +522,9 @@ def _num0(v):
 
 def week_labels(as_of):
     monday = as_of - datetime.timedelta(days=as_of.weekday())
-    labels = {"l3w": "Last 3 weeks", "mtd": "MTD"}
+    month_start = as_of.replace(day=1)
+    prev_month_start = (month_start - datetime.timedelta(days=1)).replace(day=1)
+    labels = {"l3w": "Last 3 weeks", "mtd": "MTD", "pm": prev_month_start.strftime("%b")}
     for i, key in enumerate(("w1", "w2", "w3")):
         w = monday - datetime.timedelta(days=7 * (i + 1))
         end = w + datetime.timedelta(days=6)
@@ -530,6 +550,8 @@ def parse_perf_rows(row_iter, as_of=None):
         if kind == "emp":
             emp.setdefault(eid, {})[period] = [round(_num0(r.get(k)), 2) for k in PERF_EMP_KEYS]
             stats["emp_rows"] += 1
+            if period == "pm":
+                stats["has_pm"] = 1
             if "zero_tp_meet" in r:
                 stats["has_zero_tp"] = 1
             if "reviewed_meet" in r:
