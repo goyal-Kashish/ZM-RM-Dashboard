@@ -144,6 +144,7 @@ def parse_sales_rows(row_iter, as_of=None):
     seen_receipts = set()
     by_claimer = {}
     glid_last_sale = {}
+    glid_sale_dates = defaultdict(set)   # GLID -> every valid sale date (Top 3 HL 14-day conversion)
 
     for r in row_iter:
         stats["rows_read"] += 1
@@ -166,6 +167,7 @@ def parse_sales_rows(row_iter, as_of=None):
             iso = sd.isoformat()
             if iso > glid_last_sale.get(glid, ""):
                 glid_last_sale[glid] = iso
+            glid_sale_dates[glid].add(iso)
         vname = _norm_text(r["Vertical"])
         vid = SALES_VERTICAL_IDS.get(vname)
         if not vid:
@@ -216,6 +218,8 @@ def parse_sales_rows(row_iter, as_of=None):
         "as_of": as_of.isoformat(),
         "by_claimer": by_claimer,
         "glid_last_sale": glid_last_sale,
+        "glid_sale_dates": {g: sorted(v) for g, v in glid_sale_dates.items()},
+        "first_sale_date": min((min(v) for v in glid_sale_dates.values()), default=None),
         "stats": dict(stats),
         "out_of_scope_verticals": dict(out_of_scope),
         "unknown_turnover_values": dict(unknown_turnover),
