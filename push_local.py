@@ -297,7 +297,7 @@ def print_status(dashboard_url, push_token):
         ("App Install", a["loaded"], f"{a['employees']} employees, pushed {when(a['at'])}"),
         ("Weekly perf / 0 TP / Manager Review", p["loaded"] and p["has_zero_tp"],
          f"{p['employees']} L1s, as of {p['as_of']}, pushed {when(p['at'])}" if p["loaded"] else ""),
-        ("Hot Leads (since 1 Jul)", (st.get("hl") or {}).get("loaded"),
+        ("Top 3 HL (since 1 Jul)", (st.get("hl") or {}).get("loaded"),
          f"{(st.get('hl') or {}).get('rows')} HL assignments, pushed {when((st.get('hl') or {}).get('at'))}"),
         ("HC sheet (L1 mapping, Activation)", h["loaded"], f"{h['rows']} employees, uploaded {when(h['at'])}"),
         ("Sales dump (Activation, sales)", sa["loaded"], f"as of {sa['as_of']}, uploaded {when(sa['at'])}"),
@@ -383,7 +383,7 @@ HL_REQUIRED = ["hl_id", "glid", "hl_type", "hl_date", "employee_id", "assign_dat
 
 def parse_hl_rows(rows):
     """Hot Leads since 1 Jul -> compact rows (for the dump) + per-L1 counts by
-    month of assignment: [assigned, met within 2 days, within 14 days, met 2+ times]."""
+    month of assignment: [assigned, met within 2 days, within 14 days, met exactly 2 times]."""
     def i(v):
         try:
             return int(float(v))
@@ -396,7 +396,7 @@ def parse_hl_rows(rows):
         if emp == "0" or len(ad) < 7:
             continue
         m2, m14, md = i(r.get("met_2d")), i(r.get("met_14d")), i(r.get("meet_days_since_jul"))
-        x2 = 1 if md >= 2 else 0
+        x2 = 1 if md == 2 else 0     # met on exactly 2 days since 1 Jul
         out.append([i(r.get("hl_id")), i(r.get("glid")), str(r.get("hl_type") or ""),
                     str(r.get("hl_date") or "")[:10], emp, ad, str(r.get("assign_source") or ""),
                     m2, m14, md, str(r.get("first_meet_after_assign") or "")[:10]])
@@ -416,17 +416,17 @@ def parse_hl_rows(rows):
 def push_hl(base_url, api_key, query_id, dashboard_url, push_token):
     rows = fetch_from_redash(base_url, api_key, query_id)
     if not rows:
-        print("WARNING: Hot Leads query returned 0 rows. Not pushing.")
+        print("WARNING: Top 3 HL query returned 0 rows. Not pushing.")
         return False
     missing = [c for c in HL_REQUIRED if c not in rows[0]]
     if missing:
-        print(f"ERROR: Hot Leads query is missing columns {missing}.")
+        print(f"ERROR: Top 3 HL query is missing columns {missing}.")
         return False
     parsed = parse_hl_rows(rows)
     print(f"  {len(parsed['rows'])} HL assignments, {len(parsed['agg'])} L1s, months {parsed['months']}")
     result = push_to_dashboard(dashboard_url, push_token, "/api/push-hl", {"parsed": parsed})
     if result.get("ok"):
-        print(f"Success -- Hot Leads updated ({result['rows']} HL assignments).")
+        print(f"Success -- Top 3 HL updated ({result['rows']} HL assignments).")
         return True
     print(f"Push failed: {result.get('error')}")
     return False
@@ -513,11 +513,11 @@ def main():
     # --- 3b. Hot Leads since 1 Jul ---
     if hl_query_id and hl_query_id != "0":
         print()
-        print("=== Hot Leads query ===")
+        print("=== Top 3 HL query ===")
         try:
             failed |= not push_hl(base_url, api_key, hl_query_id, dashboard_url, push_token)
         except Exception as e:
-            print(f"Hot Leads push failed: {e}")
+            print(f"Top 3 HL push failed: {e}")
             failed = True
 
     # --- 4. Location-level sales query (optional, legacy) ---
