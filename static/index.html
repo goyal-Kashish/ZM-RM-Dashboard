@@ -404,7 +404,7 @@
     <button type="button" data-view="ztp">0 TP</button>
     <button type="button" data-view="act">Activation</button>
     <button type="button" data-view="rev">Manager Review</button>
-    <button type="button" data-view="hl">Hot Leads</button>
+    <button type="button" data-view="hl">Top 3 HL</button>
   </div>
   <button type="button" id="ask-claude" class="ask-claude" title="Copies the data you're looking at (this tab, period and filters) and opens Claude. Paste it there and ask anything.">Ask Claude ↗</button>
   <div id="ask-claude-modal" class="ac-modal" hidden>
@@ -2209,7 +2209,7 @@ function acMetricSpec(view){
   }
   if(view === 'hl'){
     const p = currentHlPeriod;
-    return { p, label: 'Hot Leads ' + hlPeriodLabel(p), cols: ['L1s', 'HL assigned', 'Met within 2 days', '+2 %', 'Met within 14 days', '+14 %', 'Met 2+ times', '2x %'],
+    return { p, label: 'Top 3 HL ' + hlPeriodLabel(p), cols: ['L1s', 'HL assigned', 'Met within 2 days', '+2 %', 'Met within 14 days', '+14 %', 'Met exactly 2 times', '2x %'],
       vals: emps => { const r = hlOf(emps, p); return [r.hc, r.n, r.m2, acPct(r.m2, r.n), r.m14, acPct(r.m14, r.n), r.x2, acPct(r.x2, r.n)]; } };
   }
   if(view === 'rev'){
@@ -2235,7 +2235,7 @@ function acMetricSpec(view){
 }
 function buildClaudePrompt(){
   const view = currentView;
-  const viewName = { perf: 'Performance', app: 'App Install', ztp: '0 TP', act: 'Activation', rev: 'Manager Review', hl: 'Hot Leads' }[view] || view;
+  const viewName = { perf: 'Performance', app: 'App Install', ztp: '0 TP', act: 'Activation', rev: 'Manager Review', hl: 'Top 3 HL' }[view] || view;
   const spec = acMetricSpec(view);
   const tree = Object.fromEntries(Object.entries(getFilteredTree()).filter(([k]) => !k.startsWith('(')));
   const all = Object.values(tree).flatMap(nodeEmployees);
@@ -2249,7 +2249,7 @@ function buildClaudePrompt(){
   const defs = {
     act: 'Single Activation % = L1s with 1+ sales / L1s mapped. Multi Activation % = L1s with 2+ sales / L1s mapped.',
     rev: 'Manager Review % = meetings the L1 did alone that the manager reviewed (status 1 or 2) / all meetings the L1 did alone. Meetings with a proforma or status 3/7 are excluded.',
-    hl: 'Hot Leads = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % / +14 % = HLs where the L1 met the GLID within 2 / 14 days of assignment. 2x % = HLs whose GLID had meetings on 2+ different days since 1 Jul. Meetings with a proforma or status 3/7 are excluded.',
+    hl: 'Top 3 HL = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % / +14 % = HLs where the L1 met the GLID within 2 / 14 days of assignment. 2x % = HLs whose GLID had meetings on exactly 2 different days since 1 Jul (not 3 or more). Meetings with a proforma or status 3/7 are excluded.',
     ztp: '0 TP % = meetings where the L1 earned 0 approved TP / all meetings (lower is better). Unapproved TP counts as 0, so the current week can look high.',
     app: 'Drive % = installed after the meeting / (installed after + not installed). Coverage % = (had app + installed after) / GLIDs met.',
     perf: 'Sales = sales from the uploaded sales dump. HP/HL = Hot Prospects + Top-3 HL leads (deduplicated). 0 TP % = meetings with 0 approved TP / all meetings.',
@@ -2340,8 +2340,8 @@ async function acCopy(text){
 
 // ---------------------------------------------------------------------
 // Hot Leads (since 1 Jul, Redash query 53046 via push_local.py): Top-3 HLs
-// assigned to each L1, met within 2 / 14 days of assignment, met 2+ times
-// (days with a meeting on that GLID since 1 Jul). Month = month of assignment.
+// assigned to each L1, met within 2 / 14 days of assignment, met exactly 2 times
+// (exactly 2 days with a meeting on that GLID since 1 Jul). Month = month of assignment.
 // ---------------------------------------------------------------------
 const HL_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 function hlPeriods(){
@@ -2372,7 +2372,7 @@ try{ const v = localStorage.getItem('hl_level'); if(['ZM', 'RM', 'Location'].inc
 function hlCls(v, ref){ return v === null || ref === null ? '' : (v < ref ? 'bad' : 'good'); }
 function hlTable(kind, rows, t, withSub){
   if(!rows.length) return `<div class="multiselect-empty">Not enough data.</div>`;
-  return `<table class="lead-table act-table"><thead><tr><th>${kind}</th><th>HL Assigned</th><th>Met ≤2 days</th><th>+2 %</th><th>Met ≤14 days</th><th>+14 %</th><th>Met 2+ times</th><th>2x %</th></tr></thead><tbody>
+  return `<table class="lead-table act-table"><thead><tr><th>${kind}</th><th>HL Assigned</th><th>Met ≤2 days</th><th>+2 %</th><th>Met ≤14 days</th><th>+14 %</th><th>Met exactly 2 times</th><th>2x %</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.name)}</div>${withSub ? `<div class="lead-sub">${escHtml(r.sub)}</div>` : ''}</td>
       <td>${fmtNum(r.n)}</td><td>${fmtNum(r.m2)}</td><td class="${hlCls(r.p2, t.p2)}">${fmtP(r.p2)}</td>
       <td>${fmtNum(r.m14)}</td><td class="${hlCls(r.p14, t.p14)}">${fmtP(r.p14)}</td>
@@ -2390,7 +2390,7 @@ async function hlDownload(btn){
     const blob = await res.blob();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `hot_leads_${currentHlPeriod === 'all' ? 'since_1_jul' : currentHlPeriod}.csv`;
+    a.download = `top3_hl_${currentHlPeriod === 'all' ? 'since_1_jul' : currentHlPeriod}.csv`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     btn.textContent = `Downloaded ${fmtNum(+res.headers.get('X-Row-Count') || 0)} rows`;
@@ -2401,7 +2401,7 @@ function renderHlView(){
   const panel = document.getElementById('funnel-panel');
   const meta = dashboardData.hl_meta;
   if(!meta){
-    panel.innerHTML = `<div class="app-empty">No Hot Leads data on the server yet. Run <code>daily_push.bat</code> (it pushes Redash query 53046).</div>`;
+    panel.innerHTML = `<div class="app-empty">No Top 3 HL data on the server yet. Run <code>daily_push.bat</code> (it pushes Redash query 53046).</div>`;
     return;
   }
   const p = currentHlPeriod, tree = hlTree();
@@ -2411,7 +2411,7 @@ function renderHlView(){
     { label: 'HL Assigned', value: fmtNum(t.n), sub: `to ${fmtNum(all.filter(e => (dashboardData.hl_emp[e.id] || {})[p]).length)} L1s · ${escHtml(hlPeriodLabel(p))}` },
     { label: 'Met within 2 days (+2)', value: fmtP(t.p2), sub: `${fmtNum(t.m2)} of ${fmtNum(t.n)} HLs` },
     { label: 'Met within 14 days (+14)', value: fmtP(t.p14), sub: `${fmtNum(t.m14)} of ${fmtNum(t.n)} HLs` },
-    { label: 'Met 2+ times since 1 Jul', value: fmtP(t.px2), sub: `${fmtNum(t.x2)} of ${fmtNum(t.n)} HLs` },
+    { label: 'Met exactly 2 times since 1 Jul', value: fmtP(t.px2), sub: `${fmtNum(t.x2)} of ${fmtNum(t.n)} HLs` },
   ];
   const months = (meta.months || []).map(m => ({ name: hlPeriodLabel(m), sub: '', key: m, ...hlOf(all, m) }));
   const level = hlBreakLevel, nodes = [];
@@ -2438,7 +2438,7 @@ function renderHlView(){
   const worst = [...l2el].sort((a, b) => a.p14 - b.p14 || b.n - a.n).filter(r => !bs.has(r)).slice(0, 5);
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
-      <span class="app-note" style="margin:0">Top-3 HLs assigned to L1s · data as of ${escHtml(meta.as_of || '')} · month = month of assignment</span>
+      <span class="app-note" style="margin:0">Top 3 HLs assigned to L1s · data as of ${escHtml(meta.as_of || '')} · month = month of assignment</span>
       <button type="button" class="hl-dl" id="hl-download">⬇ Download dump (${escHtml(hlPeriodLabel(p))})</button>
     </div>
     <div class="funnel-cards" style="margin-top:0">
@@ -2450,7 +2450,7 @@ function renderHlView(){
         <div class="act-scroll">${hlTable('Month', months, hlOf(all, 'all'), false)}</div>
       </div>
       <div class="funnel-col">
-        <div class="funnel-header"><h2>Hot Leads by ${level}</h2>
+        <div class="funnel-header"><h2>Top 3 HL by ${level}</h2>
           <span class="act-level">${['ZM', 'RM', 'Location'].map(l => `<button type="button" data-hl-level="${l}" class="${l === level ? 'active' : ''}">${l}</button>`).join('')}</span>
           <span class="sub">${escHtml(hlPeriodLabel(p))} · sorted by +14 % · red = below overall</span></div>
         <div class="act-scroll">${hlTable(level, rows, t, level !== 'ZM')}</div>
@@ -2468,7 +2468,7 @@ function renderHlView(){
         ${hlTable('L2', worst, t, true)}
       </div>
     </div>
-    <p class="app-note"><b>HL Assigned</b> = Top-3 Hot Leads (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2 / +14</b> = the L1 had a meeting on that GLID from the assignment day up to 2 / 14 days after it. <b>Met 2+ times</b> = meetings on 2 or more different days on that GLID since 1 Jul. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s and month shown.</p>`;
+    <p class="app-note"><b>HL Assigned</b> = Top 3 HLs (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2 / +14</b> = the L1 had a meeting on that GLID from the assignment day up to 2 / 14 days after it. <b>Met exactly 2 times</b> = meetings on exactly 2 different days on that GLID since 1 Jul (3 or more days does not count). Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s and month shown.</p>`;
   panel.querySelector('#hl-download').addEventListener('click', ev => hlDownload(ev.currentTarget));
   panel.querySelectorAll('[data-hl-level]').forEach(b => b.addEventListener('click', () => {
     hlBreakLevel = b.dataset.hlLevel;
@@ -2487,7 +2487,7 @@ function renderHlTree(){
   let html = `<div class="tree-panel hl-mode">
     <div class="tree-header"><div>Name · ${escHtml(hlPeriodLabel(p))}</div><div class="num">Total L1</div><div class="num">HL Assigned</div>
       <div class="num">Met ≤2 days</div><div class="num">+2 %</div><div class="num">Met ≤14 days</div><div class="num">+14 %</div>
-      <div class="num">Met 2+ times</div><div class="num">2x %</div></div>`;
+      <div class="num">Met exactly 2x</div><div class="num">2x %</div></div>`;
   const byHc = (obj) => Object.keys(obj).sort((a, b) => (obj[b].headcount - obj[a].headcount) || a.localeCompare(b));
   for(const zm of byHc(tree)){
     const zmNode = tree[zm], zmOpen = expanded.zm.has(zm);
@@ -2522,7 +2522,7 @@ function renderHlTree(){
   contentEl.querySelectorAll('[data-tip]').forEach(el => {
     el.addEventListener('mouseenter', () => {
       const d = tips[+el.dataset.tip]; if(!d) return;
-      tip.innerHTML = `<div class="t">${escHtml(d.title)} · Hot Leads · ${escHtml(hlPeriodLabel(p))}</div>
+      tip.innerHTML = `<div class="t">${escHtml(d.title)} · Top 3 HL · ${escHtml(hlPeriodLabel(p))}</div>
         <table><tr><td><b>L1</b></td><td><b>HL</b></td><td><b>+2</b></td><td><b>+14</b></td><td><b>2x</b></td></tr>
         ${d.list.slice(0, 30).map(x => `<tr><td>${escHtml(x.name)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.m2)}</td><td>${fmtNum(x.m14)}</td><td>${fmtNum(x.x2)}</td></tr>`).join('')}</table>
         ${d.list.length > 30 ? `<div class="more">+${d.list.length - 30} more</div>` : ''}`;
