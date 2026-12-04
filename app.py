@@ -36,7 +36,7 @@ DASHBOARD_USERNAME = os.environ.get("DASHBOARD_USERNAME", "")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 DASHBOARD_USERS_RAW = os.environ.get("DASHBOARD_USERS", "")
 _PUSH_ONLY_PATHS = {"/api/push-data", "/api/push-location-sales",
-                    "/api/push-appinstall", "/api/push-perf"}   # each checks X-Push-Token itself
+                    "/api/push-appinstall", "/api/push-perf", "/api/push-hl"}   # each checks X-Push-Token itself
 # push_local.py may also call these with X-Push-Token instead of a login, so
 # one daily run can restore everything (HC sheet, sales dump, status check).
 _TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/status"}
@@ -104,6 +104,7 @@ VISIT_LOG_CACHE_FILE = os.path.join(os.path.dirname(__file__), "visit_log_cache.
 SALES_CACHE_FILE = os.path.join(os.path.dirname(__file__), "sales_cache.json")
 APPINSTALL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "appinstall_cache.json")
 PERF_CACHE_FILE = os.path.join(os.path.dirname(__file__), "perf_cache.json")
+HL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "hl_cache.json")
 VISIT_LOG_MAX_ENTRIES = 2000  # keep the file from growing unbounded over time
 
 _lock = Lock()
@@ -124,6 +125,8 @@ _state = {
     "appinstall_uploaded_at": 0,
     "perf": None,             # last-3-weeks/MTD query (see ingest.parse_perf_rows)
     "perf_uploaded_at": 0,
+    "hl": None,               # Hot Leads since 1 Jul (push_local.parse_hl_rows)
+    "hl_uploaded_at": 0,
     "_prepared": None,        # cached sales/app overlay on top of the Redash rows
 }
 
@@ -276,7 +279,7 @@ def _load_disk_state():
         except Exception:
             pass
     for key, path in (("sales", SALES_CACHE_FILE), ("appinstall", APPINSTALL_CACHE_FILE),
-                      ("perf", PERF_CACHE_FILE)):
+                      ("perf", PERF_CACHE_FILE), ("hl", HL_CACHE_FILE)):
         if os.path.exists(path):
             try:
                 with open(path, "r") as f:
@@ -329,7 +332,7 @@ def _save_visit_log():
 
 
 _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
-                      SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE])
+                      SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE])
 _load_disk_state()
 
 
@@ -598,6 +601,74 @@ def push_perf():
                     "period_labels": parsed.get("period_labels")})
 
 
+@app.route("/api/push-hl", methods=["POST"])
+def push_hl():
+    """Hot Leads since 1 Jul, pre-crunched by push_local.parse_hl_rows."""
+    if not PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "Server has no PUSH_TOKEN configured"}), 500
+    if request.headers.get("X-Push-Token", "") != PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    payload = request.get_json(force=True, silent=True) or {}
+    parsed = payload.get("parsed")
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("rows"), list) \
+            or not isinstance(parsed.get("agg"), dict):
+        return jsonify({"ok": False, "error": "Expected JSON body like {\"parsed\": {\"rows\": [...], \"agg\": {...}}}"}), 400
+    with _lock:
+        _state["hl"] = parsed
+        _state["hl_uploaded_at"] = time.time()
+        _save_json(HL_CACHE_FILE, parsed, _state["hl_uploaded_at"])
+    return jsonify({"ok": True, "rows": len(parsed["rows"]), "employees": len(parsed["agg"])})
+
+
+HL_DUMP_HEADER = ["HL ID", "GLID", "HL Types", "HL Date", "Assigned Date", "Assigned Via",
+                  "L1 ID", "L1 Name", "L2", "Location", "RM", "ZM",
+                  "Met within 2 days", "Met within 14 days", "Meeting days since 1 Jul",
+                  "Met 2+ times", "First meeting after assignment"]
+
+
+@app.route("/api/hl-dump", methods=["POST"])
+def hl_dump():
+    """CSV of the HL assignments behind the Hot Leads tab, for the L1s the
+    page is currently showing (ids sent by the page) and the chosen month."""
+    import csv
+    body = request.get_json(force=True, silent=True) or {}
+    month = str(body.get("month") or "all")
+    vertical = body.get("vertical") or "all"
+    ids = {normalize_id(x) for x in (body.get("ids") or [])}
+    hl = _state["hl"]
+    if not hl:
+        return jsonify({"ok": False, "error": "No Hot Leads data on the server yet."}), 404
+    info = {}
+    computed = get_computed(vertical=vertical)
+    if computed:
+        for zm, zn in computed["tree"].items():
+            for rm, rn in zn["rm_children"].items():
+                for loc, ln in rn["location_children"].items():
+                    for e in ln["employees"]:
+                        info[e["id"]] = (e.get("name") or "", e.get("manager_name") or "", loc, rm, zm)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(HL_DUMP_HEADER)
+    n = 0
+    for r in hl["rows"]:
+        hl_id, glid, types, hl_date, emp, ad, src, m2, m14, md, first = r
+        if ids and emp not in ids:
+            continue
+        if month != "all" and not ad.startswith(month):
+            continue
+        name, l2, loc, rm, zm = info.get(emp, ("", "", "", "", ""))
+        w.writerow([hl_id, glid, types, hl_date, ad, "Direct assignment" if src == "direct" else "Company owner",
+                    emp, name, l2, loc, rm, zm, "Yes" if m2 else "No", "Yes" if m14 else "No", md,
+                    "Yes" if md >= 2 else "No", first])
+        n += 1
+    data = out.getvalue().encode("utf-8-sig")
+    fname = f"hot_leads_{'since_1_jul' if month == 'all' else month}.csv"
+    resp = Response(data, mimetype="text/csv")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+    resp.headers["X-Row-Count"] = str(n)
+    return resp
+
+
 @app.route("/healthz")
 def healthz():
     """Tiny unauthenticated ping, for a keep-alive job (Render's free plan
@@ -625,6 +696,8 @@ def api_status():
                  "as_of": perf.get("as_of"), "employees": len(perf.get("emp") or {}),
                  "has_zero_tp": bool((perf.get("stats") or {}).get("has_zero_tp")),
                  "has_review": bool((perf.get("stats") or {}).get("has_review"))},
+        "hl": {"loaded": _state["hl"] is not None, "at": _state["hl_uploaded_at"] or None,
+               "rows": len((_state["hl"] or {}).get("rows") or [])},
         "hierarchy": {"loaded": _state["hierarchy_map"] is not None, "at": _state["hierarchy_uploaded_at"] or None,
                       "rows": _state["hierarchy_row_count"]},
         "sales": {"loaded": _state["sales"] is not None, "at": _state["sales_uploaded_at"] or None,
@@ -792,6 +865,11 @@ def api_dashboard_data():
             "uploaded_at": _state["appinstall_uploaded_at"], "stats": _state["appinstall"]["stats"],
             "source": _state["appinstall"].get("source", "upload"),
         }
+        hl = _state["hl"]
+        payload["hl_meta"] = None if hl is None else {
+            "uploaded_at": _state["hl_uploaded_at"], "as_of": hl.get("as_of"),
+            "since": hl.get("since"), "months": hl.get("months", [])}
+        payload["hl_emp"] = (hl or {}).get("agg", {})
         payload["extras_report"] = computed.get("extras_report", {})
         payload["available_verticals"] = get_available_verticals(_state["redash_rows"])
         return gzip_json_response(payload)
