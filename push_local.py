@@ -103,8 +103,7 @@ def _refresh_query(base_url, api_key, query_id):
         status = job.get("status")
         if status == 3:                   # success
             qr_id = job.get("query_result_id")
-            r = requests.get(f"{base}/api/query_results/{qr_id}.json",
-                             params={"api_key": api_key}, timeout=300)
+            r = _get_big(f"{base}/api/query_results/{qr_id}.json", {"api_key": api_key})
             r.raise_for_status()
             return r.json().get("query_result", {})
         if status in (4, 5):              # failed / cancelled
@@ -118,10 +117,32 @@ def _refresh_query(base_url, api_key, query_id):
         print(f"  ...still running ({int(time.time() - started)}s)")
 
 
+def _get_big(url, params, timeout=300, tries=4):
+    """GET a (possibly very large) Redash result, retrying when the download
+    is cut off half-way (IncompleteRead / connection broken / reset)."""
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            r = requests.get(url, params=params, timeout=timeout,
+                             headers={"Accept-Encoding": "gzip, deflate"})
+            if r.status_code != 404:
+                r.raise_for_status()
+                r.json()                 # make sure the whole body arrived and parses
+            return r
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError,
+                requests.exceptions.ReadTimeout, ValueError) as e:
+            last = e
+            if attempt < tries:
+                wait = 10 * attempt
+                print(f"  Download cut off ({str(e)[:90]}...). Retrying in {wait}s (try {attempt + 1}/{tries})")
+                time.sleep(wait)
+    raise last
+
+
 def fetch_from_redash(base_url, api_key, query_id):
     url = f"{base_url.rstrip('/')}/api/queries/{query_id}/results.json"
     print(f"Fetching from Redash: {url}")
-    resp = requests.get(url, params={"api_key": api_key}, timeout=300)
+    resp = _get_big(url, {"api_key": api_key})
     if resp.status_code == 404:
         # Redash says 404 when the query has no saved result yet (e.g. it
         # was just edited and saved). Not fatal -- run it instead.
