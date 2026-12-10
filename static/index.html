@@ -389,6 +389,11 @@
         <input type="file" id="sales-file" accept=".xlsx,.csv" />
         <button id="sales-upload">Upload</button>
 
+        <span class="upl-name">Budget HC</span>
+        <span class="upl-status" id="budget-status">—</span>
+        <input type="file" id="budget-file" accept=".xlsx" />
+        <button id="budget-upload">Upload</button>
+
         <span class="upl-name">App install</span>
         <span class="upl-status" id="app-status">—</span>
         <input type="file" id="app-file" accept=".xlsx,.csv" hidden />
@@ -405,6 +410,7 @@
     <button type="button" data-view="act">Activation</button>
     <button type="button" data-view="rev">Manager Review</button>
     <button type="button" data-view="hl">Top 3 HL</button>
+    <button type="button" data-view="partner">Partners</button>
   </div>
   <button type="button" id="ask-claude" class="ask-claude" title="Copies the data you're looking at (this tab, period and filters) and opens Claude. Paste it there and ask anything.">Ask Claude ↗</button>
   <div id="ask-claude-modal" class="ac-modal" hidden>
@@ -520,8 +526,11 @@ const APP_PERIOD_ORDER = ['awtd', 'aw3', 'aw2', 'aw1', 'al3w', 'apm', 'amtd'];
 const APP_WEEKS = ['aw3', 'aw2', 'aw1'];
 const APP_KEYS = ['app_met', 'app_before', 'app_after', 'app_none'];
 let currentAppPeriod = 'aw1';       // latest full week
-try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl'].includes(v)) currentView = v; }catch(e){}
+try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl', 'partner'].includes(v)) currentView = v; }catch(e){}
 let currentVertical = 'all';
+let currentPartnerCycle = null;     // Partners tab: payout cycle 'YYYY-MM' (26th of prev month - 25th)
+let partnerType = 'all', partnerSearch = '';
+try{ const v = localStorage.getItem('partner_type'); if(v) partnerType = v; }catch(e){}
 let currentHlPeriod = 'all';        // Hot Leads tab: 'all' (since 1 Jul) or 'YYYY-MM'
 try{ const v = localStorage.getItem('hl_period'); if(v) currentHlPeriod = v; }catch(e){}
 let dashboardData = null;
@@ -637,6 +646,10 @@ function buildTabs(){
     const ap = appPeriods();
     if(!ap.includes(currentAppPeriod)) currentAppPeriod = 'aw1';
     entries = ap.map(p => [p, appPeriodLabel(p)]);
+  } else if(currentView === 'partner'){
+    const keys = partnerCycles();
+    if(!keys.includes(currentPartnerCycle)) currentPartnerCycle = partnerDefaultCycle(keys);
+    entries = keys.map(k => [k, partnerCycleLabel(k, true)]);
   } else if(currentView === 'hl'){
     const keys = hlPeriods();
     if(!keys.includes(currentHlPeriod)) currentHlPeriod = 'all';
@@ -646,13 +659,16 @@ function buildTabs(){
     if(!keys.includes(currentPeriod)) currentPeriod = keys[0];
     entries = keys.map(k => [k, periodLabel(k)]);
   }
-  const active = currentView === 'app' ? currentAppPeriod : currentView === 'hl' ? currentHlPeriod : currentPeriod;
+  const active = currentView === 'app' ? currentAppPeriod : currentView === 'hl' ? currentHlPeriod
+               : currentView === 'partner' ? currentPartnerCycle : currentPeriod;
   entries.forEach(([key,label]) => {
     const tab = document.createElement('div');
     tab.className = 'tab' + (key === active ? ' active' : '');
     tab.textContent = label;
     tab.addEventListener('click', () => {
-      if(currentView === 'hl'){
+      if(currentView === 'partner'){
+        currentPartnerCycle = key;
+      } else if(currentView === 'hl'){
         currentHlPeriod = key;
         try{ localStorage.setItem('hl_period', key); }catch(e){}
       } else if(currentView === 'app'){
@@ -675,14 +691,17 @@ function setView(v){
   // Turnover only applies to Performance (app installs and TP aren't split by it).
   document.getElementById('turnover-wrap').style.display = (v === 'perf' || v === 'act') ? 'contents' : 'none';
   document.getElementById('hlmeet-wrap').style.display = v === 'hl' ? 'contents' : 'none';
+  // Partners are not in the ZM / RM / Location tree: hide those filters there.
+  document.querySelector('.vertical-filter').style.visibility = v === 'partner' ? 'hidden' : '';
+  document.getElementById('ask-claude').style.display = v === 'partner' ? 'none' : '';
   const tip = document.getElementById('act-tip'); if(tip) tip.style.display = 'none';
   if(dashboardData) renderAll();
 }
 
 // Dispatchers: everything that used to call renderTree()/renderFunnel()
 // now renders whichever view is active.
-function renderTree(){ if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
-function renderFunnel(){ if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
+function renderTree(){ if(currentView === 'partner'){ contentEl.innerHTML = ''; return; } if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
+function renderFunnel(){ if(currentView === 'partner'){ renderPartnerView(); return; } if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
 
 function renderAll(){
   buildTabs();
@@ -2279,7 +2298,7 @@ function buildClaudePrompt(){
   const defs = {
     act: 'Single Activation % = L1s with 1+ sales / L1s mapped. Multi Activation % = L1s with 2+ sales / L1s mapped.',
     rev: 'Manager Review % = meetings the L1 did alone that the manager reviewed (status 1 or 2) / all meetings the L1 did alone. Meetings with a proforma or status 3/7 are excluded.',
-    hl: 'Top 3 HL = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % = HLs where the L1 met the GLID within 2 days of assignment. 14D conv % = HLs whose GLID had a valid sale (sales dump, any vertical) within 14 days of assignment. Meetings-since-1-Jul filter in use: ' + hlBucketText() + '. Meetings with a proforma or status 3/7 are excluded.',
+    hl: 'Top 3 HL = Top-3 HLs assigned to the L1 (month = month of assignment). +2 % = HLs where the L1 met the GLID within 2 working days of assignment (Sundays and the 1st Saturday of the month are off). 14D conv % = HLs whose GLID had a valid sale (sales dump, any vertical) within 14 days of assignment. Meetings-since-1-Jul filter in use: ' + hlBucketText() + '. Meetings with a proforma or status 3/7 are excluded.',
     ztp: '0 TP % = meetings where the L1 earned 0 approved TP / all meetings (lower is better). Unapproved TP counts as 0, so the current week can look high.',
     app: 'Drive % = installed after the meeting / (installed after + not installed). Coverage % = (had app + installed after) / GLIDs met.',
     perf: 'Sales = sales from the uploaded sales dump. HP/HL = Hot Prospects + Top-3 HL leads (deduplicated). 0 TP % = meetings with 0 approved TP / all meetings.',
@@ -2468,6 +2487,125 @@ async function hlDownload(btn){
     setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500);
   } catch(e){ btn.textContent = 'Download failed'; setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500); }
 }
+// ---------------------------------------------------------------------------
+// PARTNERS tab: hostings (valid sales by Claimed Location, sales dump) per
+// payout cycle (26th of the previous month to the 25th) and PPH = hostings /
+// Budget HC (uploaded Budget HC sheet).
+// ---------------------------------------------------------------------------
+const PT_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function partnerCycles(){ const pd = dashboardData && dashboardData.partner; return (pd && pd.ready) ? pd.cycles.slice(-6) : []; }
+function istToday(){ return new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60000); }
+function cycleBounds(c){            // 'YYYY-MM' -> [start Date, end Date] (26th prev month .. 25th)
+  const [y, m] = c.split('-').map(Number);
+  return [new Date(y, m - 2, 26), new Date(y, m - 1, 25)];
+}
+function currentCycleKey(){
+  const t = istToday(); let y = t.getFullYear(), m = t.getMonth() + 1;
+  if(t.getDate() >= 26){ m += 1; if(m === 13){ m = 1; y += 1; } }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+function partnerDefaultCycle(keys){ const cur = currentCycleKey(); return keys.includes(cur) ? cur : keys[keys.length - 1]; }
+function partnerCycleLabel(c, short){
+  const [a, b] = cycleBounds(c), mon = PT_MON[b.getMonth()];
+  const range = `${a.getDate()} ${PT_MON[a.getMonth()]} – ${b.getDate()} ${PT_MON[b.getMonth()]}`;
+  const cur = c === currentCycleKey();
+  return short ? `${mon}${cur ? ' (so far)' : ''}` : `${mon} cycle · ${range}${cur ? ' (in progress)' : ''}`;
+}
+function partnerTypeOf(name){
+  const m = /\(([^)]*)\)/.exec(name || ''); const t = m ? m[1].trim() : '';
+  if(/^tele/i.test(t)) return 'Tele';
+  if(/top cities/i.test(t)) return 'FSF - Top Cities';
+  if(/^fsf/i.test(t)) return 'FSF';
+  return 'Other';
+}
+function partnerShort(name){ return String(name || '').replace(/^NSD Channel Sales\s*\([^)]*\)\s*/i, '').trim() || name; }
+function partnerRows(c){
+  const pd = dashboardData.partner, prev = pd.cycles[pd.cycles.indexOf(c) - 1];
+  return pd.rows.map(r => {
+    const h = r.h[c] || 0, hp = prev ? (r.h[prev] || 0) : null;
+    return { name: r.name, short: partnerShort(r.name), type: partnerTypeOf(r.name), rm: r.rm || '', hc: r.hc || 0, h,
+             pph: r.hc > 0 ? h / r.hc : null, prevPph: (prev && r.hc > 0) ? hp / r.hc : null, merged: r.merged || [] };
+  });
+}
+function renderPartnerView(){
+  const panel = document.getElementById('funnel-panel');
+  const pd = dashboardData.partner;
+  if(!pd || !pd.ready){
+    const need = [];
+    if(!pd || !pd.has_budget) need.push('the <b>Budget HC</b> sheet (upload it at the top right)');
+    if(!pd || !pd.has_sales) need.push('the <b>sales dump</b> (re-upload it, or run <code>daily_push.bat</code>)');
+    panel.innerHTML = `<div class="app-empty">The Partners tab needs ${need.join(' and ')}.</div>`;
+    return;
+  }
+  const c = currentPartnerCycle || partnerDefaultCycle(pd.cycles);
+  const all = partnerRows(c);
+  const q = partnerSearch.trim().toLowerCase();
+  const rows = all.filter(r => (partnerType === 'all' || r.type === partnerType) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q)));
+  const withHc = rows.filter(r => r.hc > 0);
+  const tot = { hc: withHc.reduce((t, r) => t + r.hc, 0), h: rows.reduce((t, r) => t + r.h, 0), hHc: withHc.reduce((t, r) => t + r.h, 0) };
+  tot.pph = tot.hc ? tot.hHc / tot.hc : null;
+  const fmt1 = v => v === null || v === undefined ? '—' : v.toFixed(2);
+  const cls = v => v === null ? '' : (tot.pph !== null && v < tot.pph ? 'bad' : 'good');
+  rows.sort((a, b) => (b.pph ?? -1) - (a.pph ?? -1) || b.h - a.h || a.short.localeCompare(b.short));
+  const [cs, ce] = cycleBounds(c), today = istToday();
+  const isCur = c === currentCycleKey();
+  const daysTot = Math.round((ce - cs) / 864e5) + 1;
+  const daysDone = isCur ? Math.max(0, Math.min(daysTot, Math.floor((today - cs) / 864e5))) : daysTot;
+  const types = ['Tele', 'FSF - Top Cities', 'FSF', 'Other'].filter(t => all.some(r => r.type === t));
+  const byType = types.map(t => { const x = all.filter(r => r.type === t), xh = x.filter(r => r.hc > 0);
+    const hc = xh.reduce((s, r) => s + r.hc, 0), h = x.reduce((s, r) => s + r.h, 0), hh = xh.reduce((s, r) => s + r.h, 0);
+    return { t, n: x.length, hc, h, pph: hc ? hh / hc : null }; });
+  const overallAll = (() => { const xh = all.filter(r => r.hc > 0); const hc = xh.reduce((s, r) => s + r.hc, 0);
+    return hc ? xh.reduce((s, r) => s + r.h, 0) / hc : null; })();
+  const cards = [
+    { label: 'Partners', value: fmtNum(rows.length), sub: `${fmtNum(withHc.length)} with a budget HC` },
+    { label: 'Budget HC', value: fmtNum(tot.hc), sub: 'from the Budget HC sheet' },
+    { label: 'Hostings', value: fmtNum(tot.h), sub: escHtml(partnerCycleLabel(c)) },
+    { label: 'PPH (Hostings ÷ Budget HC)', value: fmt1(tot.pph), sub: isCur ? `${daysDone} of ${daysTot} days done` : 'full cycle' },
+  ];
+  const sel = `<select id="pt-type" style="margin-right:8px">${['all'].concat(types).map(t => `<option value="${escHtml(t)}" ${t === partnerType ? 'selected' : ''}>${t === 'all' ? 'All partner types' : escHtml(t)}</option>`).join('')}</select>
+    <input id="pt-search" type="search" placeholder="Search partner / RM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
+  const ni = pd.not_in_sheet || [];
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="app-note" style="margin:0">${escHtml(partnerCycleLabel(c))} · hostings from the sales dump (${escHtml(pd.sales_from || '')} to ${escHtml(pd.sales_to || '')}) · Budget HC: ${escHtml(pd.budget_file || 'uploaded sheet')}</span>
+      <span>${sel} <button type="button" class="hl-dl" id="pt-download">⬇ Download (${escHtml(partnerCycleLabel(c, true))})</button></span>
+    </div>
+    <div class="funnel-cards">${cards.map(k => `<div class="funnel-card"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`).join('')}</div>
+    <div class="funnel-col" style="margin-top:14px">
+      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · all partner types</span></div>
+      <table class="lead-table act-table"><thead><tr><th>Type</th><th>Partners</th><th>Budget HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
+      ${byType.map(x => `<tr><td>${escHtml(x.t)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.hc)}</td><td>${fmtNum(x.h)}</td><td class="${x.pph !== null && overallAll !== null && x.pph < overallAll ? 'bad' : 'good'}">${fmt1(x.pph)}</td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <div class="funnel-col" style="margin-top:14px">
+      <div class="funnel-header"><h2>Partner-wise hostings &amp; PPH</h2><span class="sub">sorted by PPH · red = below the overall PPH (${fmt1(tot.pph)})</span></div>
+      <div class="act-scroll"><table class="lead-table act-table" id="pt-table"><thead><tr>
+        <th style="width:38%">Partner</th><th>Type</th><th>RM</th><th>Budget HC</th><th>Hostings</th><th>PPH</th><th>Prev cycle PPH</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.short)}</div>${r.merged.length ? `<div class="lead-sub">incl. ${escHtml(r.merged.map(partnerShort).join(', '))}</div>` : ''}</td>
+        <td>${escHtml(r.type)}</td><td>${escHtml(r.rm || '—')}</td><td>${r.hc ? fmtNum(r.hc) : '0'}</td><td>${fmtNum(r.h)}</td>
+        <td class="${cls(r.pph)}">${fmt1(r.pph)}</td><td>${fmt1(r.prevPph)}</td></tr>`).join('')}
+      <tr style="font-weight:700;background:var(--navy-soft,#eef2f7)"><td>Total</td><td></td><td></td><td>${fmtNum(tot.hc)}</td><td>${fmtNum(tot.h)}</td><td>${fmt1(tot.pph)}</td><td></td></tr>
+      </tbody></table></div>
+    </div>
+    ${ni.length ? `<details style="margin-top:12px"><summary class="app-note" style="cursor:pointer">${ni.length} partner offices have sales but aren't in the Budget HC sheet (not counted above)</summary>
+      <table class="lead-table act-table"><thead><tr><th>Partner office</th><th>RM</th><th>Hostings (${escHtml(partnerCycleLabel(c, true))})</th></tr></thead><tbody>
+      ${ni.map(e => `<tr><td>${escHtml(e.name)}</td><td>${escHtml(e.rm || '—')}</td><td>${fmtNum(e.h[c] || 0)}</td></tr>`).join('')}</tbody></table></details>` : ''}
+    <p class="app-note"><b>Hostings</b> = valid sales (approved receipt, sale not cancelled, one per receipt, any vertical) whose <b>Claimed Location</b> is the partner, entered between the 26th of the previous month and the 25th. <b>PPH</b> = Hostings ÷ Budget HC. Partners with Budget HC 0 show "—" and are left out of the total PPH. A numbered office not in the sheet (e.g. "-2") is added to its parent office.</p>`;
+  panel.querySelector('#pt-type').addEventListener('change', e => { partnerType = e.target.value; try{ localStorage.setItem('partner_type', partnerType); }catch(x){} renderPartnerView(); });
+  const si = panel.querySelector('#pt-search');
+  si.addEventListener('input', e => { partnerSearch = e.target.value; const pos = e.target.selectionStart; renderPartnerView();
+    const n = document.getElementById('pt-search'); n.focus(); try{ n.setSelectionRange(pos, pos); }catch(x){} });
+  panel.querySelector('#pt-download').addEventListener('click', () => {
+    const head = ['Partner', 'Type', 'RM', 'Budget HC', 'Hostings', 'PPH', 'Prev cycle PPH', 'Includes'];
+    const csv = [head].concat(rows.map(r => [r.name, r.type, r.rm, r.hc, r.h, r.pph === null ? '' : r.pph.toFixed(2), r.prevPph === null ? '' : r.prevPph.toFixed(2), r.merged.join(' | ')]))
+      .map(a => a.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `partner_pph_${c}.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+}
+
 function renderHlView(){
   const panel = document.getElementById('funnel-panel');
   const meta = dashboardData.hl_meta;
@@ -2538,7 +2676,7 @@ function renderHlView(){
         ${hlTable('L2', worst, t, true)}
       </div>
     </div>
-    <p class="app-note"><b>HL Assigned</b> = Top 3 HLs (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2</b> = the L1 had a meeting on that GLID from the assignment day up to 2 days after it. <b>14D conv</b> = the GLID had a valid sale (uploaded sales dump, any vertical) from the assignment day up to 14 days after it${meta.sales_from ? ` — the sales dump covers ${escHtml(meta.sales_from)} to ${escHtml(meta.sales_to || '')}, so HLs assigned before that can't show a conversion` : ''}. <b>Meetings since 1 Jul</b> filter (top bar) = number of different days the assigned L1 met that GLID since 1 Jul (0, 1, 2, 3+); it applies to every number here and to the dump. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s, month and meeting filter shown.</p>`;
+    <p class="app-note"><b>HL Assigned</b> = Top 3 HLs (TF, PAM, OLP, OLPR, SCHD, PUT, NURT, NVGT, PANF, PNCHF) assigned to the L1 — by direct assignment, else the GLID's owner. <b>+2</b> = the L1 had a meeting on that GLID from the assignment day up to 2 working days after it (Sundays and the 1st Saturday of the month are off). <b>14D conv</b> = the GLID had a valid sale (uploaded sales dump, any vertical) from the assignment day up to 14 days after it${meta.sales_from ? ` — the sales dump covers ${escHtml(meta.sales_from)} to ${escHtml(meta.sales_to || '')}, so HLs assigned before that can't show a conversion` : ''}. <b>Meetings since 1 Jul</b> filter (top bar) = number of different days the assigned L1 met that GLID since 1 Jul (0, 1, 2, 3+); it applies to every number here and to the dump. Meetings with a proforma or status 3 / 7 are left out. The dump has one row per HL with these flags, for the L1s, month and meeting filter shown.</p>`;
   panel.querySelector('#hl-download').addEventListener('click', ev => hlDownload(ev.currentTarget));
   panel.querySelectorAll('[data-hl-level]').forEach(b => b.addEventListener('click', () => {
     hlBreakLevel = b.dataset.hlLevel;
@@ -2920,6 +3058,10 @@ async function fetchDashboard(force){
     }
     hierarchyStatusEl.classList.toggle('warn', !payload.hierarchy_row_count || payload.unmapped_count > 0);
     hierarchyStatusEl.title = hierarchyStatusEl.textContent;
+    { const bEl = document.getElementById('budget-status'), pd = payload.partner || {};
+      bEl.textContent = pd.ready || pd.has_budget ? `${fmtNum((pd.rows || []).length)} partners · ${relativeTime(pd.budget_uploaded_at)}` : 'not uploaded yet';
+      if(pd.has_budget && !pd.ready) bEl.textContent = 'uploaded';
+      bEl.classList.toggle('warn', !(pd.ready || pd.has_budget)); bEl.title = bEl.textContent; }
     updateDumpStatuses(payload);
     if(payload.ambiguous_locations && payload.ambiguous_locations.length > 0){
       hierarchyStatusEl.textContent += ` — ⚠ ${payload.ambiguous_locations.length} location(s) appear under multiple RMs, assigned to whichever RM has the most people there: ${payload.ambiguous_locations.slice(0,5).join(', ')}${payload.ambiguous_locations.length > 5 ? '…' : ''}`;
@@ -3111,6 +3253,20 @@ salesUploadBtn.addEventListener('click', async () => {
   } finally {
     salesUploadBtn.disabled = false; salesUploadBtn.textContent = 'Upload';
   }
+});
+
+const budgetUploadBtn = document.getElementById('budget-upload');
+const budgetFileInput = document.getElementById('budget-file');
+budgetUploadBtn.addEventListener('click', async () => {
+  const file = budgetFileInput.files[0];
+  if(!file){ alert('Choose the Budget HC sheet (.xlsx) first.'); return; }
+  budgetUploadBtn.disabled = true; budgetUploadBtn.textContent = 'Uploading…';
+  try{
+    const payload = await postFile('/api/upload-budget', file);
+    if(!payload.ok) alert('Upload failed: ' + payload.error);
+    else { budgetFileInput.value = ''; await fetchDashboard(false); }
+  } catch(e){ alert('Upload failed: connection error.'); }
+  finally { budgetUploadBtn.disabled = false; budgetUploadBtn.textContent = 'Upload'; }
 });
 
 const appUploadBtn = document.getElementById('app-upload');
