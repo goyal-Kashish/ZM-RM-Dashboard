@@ -91,11 +91,7 @@ def _require_dashboard_login():
             "ts": time.time(),
             "ip": request.headers.get("X-Forwarded-For", request.remote_addr or ""),
         }
-        with _lock:
-            _state["visit_log"].append(entry)
-            if len(_state["visit_log"]) > VISIT_LOG_MAX_ENTRIES:
-                _state["visit_log"] = _state["visit_log"][-VISIT_LOG_MAX_ENTRIES:]
-            _save_visit_log()
+        _append_visit(entry)
     return None
 
 
@@ -249,8 +245,9 @@ def _bump_data_version():
         pass
 
 
-def _schedule_backup(path):
-    _bump_data_version()
+def _schedule_backup(path, bump=True):
+    if bump:
+        _bump_data_version()
     if not _backup["enabled"]:
         return
     from threading import Timer
@@ -369,9 +366,39 @@ def _save_visit_log():
         pass
 
 
+def _read_visit_file():
+    try:
+        with open(VISIT_LOG_CACHE_FILE) as f:
+            return json.load(f).get("entries", [])
+    except Exception:
+        return []
+
+
+def _append_visit(entry):
+    """Add one visit to the log FILE (shared by all worker processes; a file
+    lock stops two workers from overwriting each other's entries)."""
+    with _lock:
+        try:
+            import fcntl
+            with open(VISIT_LOG_CACHE_FILE + ".lock", "w") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                entries = _read_visit_file()
+                entries.append(entry)
+                entries = entries[-VISIT_LOG_MAX_ENTRIES:]
+                tmp = VISIT_LOG_CACHE_FILE + f".{os.getpid()}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"entries": entries}, f)
+                os.replace(tmp, VISIT_LOG_CACHE_FILE)
+                _state["visit_log"] = entries
+        except Exception:
+            _state["visit_log"].append(entry)
+            _save_visit_log()
+    _schedule_backup(VISIT_LOG_CACHE_FILE, bump=False)
+
+
 _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
                       SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE,
-                      BUDGET_CACHE_FILE])
+                      BUDGET_CACHE_FILE, VISIT_LOG_CACHE_FILE])
 _load_disk_state()
 _data_version["loaded"] = _read_data_version()
 
@@ -975,9 +1002,44 @@ def upload_appinstall_status():
 def visit_log():
     """Raw visit log, most recent first. Check this URL directly (same
     site-wide password) to see who's opened the dashboard and when."""
-    with _lock:
-        entries = list(reversed(_state["visit_log"]))
+    entries = list(reversed(_read_visit_file()))
     return jsonify({"ok": True, "count": len(entries), "entries": entries})
+
+
+@app.route("/visits")
+def visits_page():
+    """Who opened the dashboard: one row per login name, plus the latest visits (IST)."""
+    from html import escape
+    entries = _read_visit_file()
+    ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    fmt = lambda ts: datetime.datetime.fromtimestamp(ts, ist).strftime("%d %b %Y, %I:%M %p")
+    now = time.time()
+    users = {}
+    for e in entries:
+        u = users.setdefault(e.get("name") or "?", {"n": 0, "n7": 0, "first": e["ts"], "last": e["ts"], "days": set()})
+        u["n"] += 1
+        u["n7"] += 1 if now - e["ts"] <= 7 * 86400 else 0
+        u["first"] = min(u["first"], e["ts"]); u["last"] = max(u["last"], e["ts"])
+        u["days"].add(datetime.datetime.fromtimestamp(e["ts"], ist).date())
+    rows = "".join(
+        f"<tr><td>{escape(n)}</td><td>{u['n']}</td><td>{u['n7']}</td><td>{len(u['days'])}</td>"
+        f"<td>{fmt(u['last'])}</td><td>{fmt(u['first'])}</td></tr>"
+        for n, u in sorted(users.items(), key=lambda kv: -kv[1]["last"]))
+    recent = "".join(
+        f"<tr><td>{fmt(e['ts'])}</td><td>{escape(e.get('name') or '?')}</td><td>{escape(str(e.get('ip') or '').split(',')[0])}</td></tr>"
+        for e in reversed(entries[-200:]))
+    since = fmt(entries[0]["ts"]) if entries else "-"
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Dashboard visits</title>
+<style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1b2a3a}} h1{{font-size:20px;margin:0 0 4px}}
+.sub{{color:#667;font-size:13px;margin-bottom:16px}} table{{border-collapse:collapse;margin-bottom:28px;font-size:14px}}
+th,td{{border:1px solid #d8dee6;padding:6px 12px;text-align:left}} th{{background:#1F3A5F;color:#fff}}
+td:nth-child(n+2){{font-variant-numeric:tabular-nums}}</style></head><body>
+<h1>Who opened the dashboard</h1>
+<div class="sub">{len(entries)} visits logged since {since} (IST) · one visit = one page load · names are the dashboard login used</div>
+<table><tr><th>Login</th><th>Visits</th><th>Last 7 days</th><th>Days active</th><th>Last visit</th><th>First visit</th></tr>{rows}</table>
+<h1 style="font-size:16px">Latest 200 visits</h1>
+<table><tr><th>When (IST)</th><th>Login</th><th>IP</th></tr>{recent}</table></body></html>"""
+    return Response(html, mimetype="text/html")
 
 
 # ---------------------------------------------------------------------------
