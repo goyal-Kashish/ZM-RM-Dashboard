@@ -83,15 +83,14 @@ def _require_dashboard_login():
             401,
             {"WWW-Authenticate": 'Basic realm="ZM/RM/Location Dashboard"'},
         )
-    # Log a visit using the REAL authenticated username, once per fresh page
-    # load (not on every API call underneath it) -- no self-reporting needed.
-    if request.path == "/":
-        entry = {
-            "name": auth.username,
-            "ts": time.time(),
-            "ip": request.headers.get("X-Forwarded-For", request.remote_addr or ""),
-        }
-        _append_visit(entry)
+    # Visits are logged by the page itself (POST /api/visit, once per page
+    # load) so the viewer's own name -- asked once and remembered on that
+    # device -- can go with the shared login.
+    if request.path == "/api/visit" and request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        who = " ".join(str(body.get("who") or "").split())[:60]
+        _append_visit({"name": auth.username, "who": who, "ts": time.time(),
+                       "ip": request.headers.get("X-Forwarded-For", request.remote_addr or "")})
     return None
 
 
@@ -1006,6 +1005,11 @@ def visit_log():
     return jsonify({"ok": True, "count": len(entries), "entries": entries})
 
 
+@app.route("/api/visit", methods=["POST"])
+def api_visit():
+    return jsonify({"ok": True})      # logged in _require_dashboard_login
+
+
 @app.route("/visits")
 def visits_page():
     """Who opened the dashboard: one row per login name, plus the latest visits (IST)."""
@@ -1016,7 +1020,7 @@ def visits_page():
     now = time.time()
     users = {}
     for e in entries:
-        u = users.setdefault(e.get("name") or "?", {"n": 0, "n7": 0, "first": e["ts"], "last": e["ts"], "days": set()})
+        u = users.setdefault(e.get("who") or f"(no name given - login {e.get('name') or '?'})", {"n": 0, "n7": 0, "first": e["ts"], "last": e["ts"], "days": set()})
         u["n"] += 1
         u["n7"] += 1 if now - e["ts"] <= 7 * 86400 else 0
         u["first"] = min(u["first"], e["ts"]); u["last"] = max(u["last"], e["ts"])
@@ -1026,7 +1030,7 @@ def visits_page():
         f"<td>{fmt(u['last'])}</td><td>{fmt(u['first'])}</td></tr>"
         for n, u in sorted(users.items(), key=lambda kv: -kv[1]["last"]))
     recent = "".join(
-        f"<tr><td>{fmt(e['ts'])}</td><td>{escape(e.get('name') or '?')}</td><td>{escape(str(e.get('ip') or '').split(',')[0])}</td></tr>"
+        f"<tr><td>{fmt(e['ts'])}</td><td>{escape(e.get('who') or '-')}</td><td>{escape(e.get('name') or '?')}</td><td>{escape(str(e.get('ip') or '').split(',')[0])}</td></tr>"
         for e in reversed(entries[-200:]))
     since = fmt(entries[0]["ts"]) if entries else "-"
     html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Dashboard visits</title>
@@ -1035,10 +1039,10 @@ def visits_page():
 th,td{{border:1px solid #d8dee6;padding:6px 12px;text-align:left}} th{{background:#1F3A5F;color:#fff}}
 td:nth-child(n+2){{font-variant-numeric:tabular-nums}}</style></head><body>
 <h1>Who opened the dashboard</h1>
-<div class="sub">{len(entries)} visits logged since {since} (IST) · one visit = one page load · names are the dashboard login used</div>
-<table><tr><th>Login</th><th>Visits</th><th>Last 7 days</th><th>Days active</th><th>Last visit</th><th>First visit</th></tr>{rows}</table>
+<div class="sub">{len(entries)} visits logged since {since} (IST) · one visit = one page load · name = what the person typed the first time they opened the dashboard on that device</div>
+<table><tr><th>Name</th><th>Visits</th><th>Last 7 days</th><th>Days active</th><th>Last visit</th><th>First visit</th></tr>{rows}</table>
 <h1 style="font-size:16px">Latest 200 visits</h1>
-<table><tr><th>When (IST)</th><th>Login</th><th>IP</th></tr>{recent}</table></body></html>"""
+<table><tr><th>When (IST)</th><th>Name</th><th>Login</th><th>IP</th></tr>{recent}</table></body></html>"""
     return Response(html, mimetype="text/html")
 
 
