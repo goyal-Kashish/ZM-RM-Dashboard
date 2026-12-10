@@ -218,7 +218,39 @@ def _backup_flush():
             _backup["last_error"] = f"{os.path.basename(path)}: {e}"
 
 
+# ---------------------------------------------------------------------------
+# Several gunicorn worker processes each keep their own copy of the data in
+# memory. A push lands in ONE of them; without this the others kept showing
+# the older data, so the same page could flip between old and new numbers.
+# Every save bumps a version file; any worker that sees a newer version
+# reloads everything from disk before answering.
+# ---------------------------------------------------------------------------
+DATA_VERSION_FILE = os.path.join(os.path.dirname(__file__), "data_version.txt")
+_data_version = {"loaded": 0.0}
+
+
+def _read_data_version():
+    try:
+        with open(DATA_VERSION_FILE) as f:
+            return float(f.read().strip() or 0)
+    except Exception:
+        return 0.0
+
+
+def _bump_data_version():
+    v = time.time()
+    try:
+        tmp = DATA_VERSION_FILE + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write(repr(v))
+        os.replace(tmp, DATA_VERSION_FILE)
+        _data_version["loaded"] = v
+    except Exception:
+        pass
+
+
 def _schedule_backup(path):
+    _bump_data_version()
     if not _backup["enabled"]:
         return
     from threading import Timer
@@ -341,6 +373,22 @@ _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CA
                       SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE,
                       BUDGET_CACHE_FILE])
 _load_disk_state()
+_data_version["loaded"] = _read_data_version()
+
+
+@app.before_request
+def _sync_with_other_workers():
+    """Reload from disk if another worker saved newer data since we last loaded."""
+    if not request.path.startswith("/api/") or request.method != "GET" and not request.path.startswith("/api/hl-dump"):
+        return
+    v = _read_data_version()
+    if v > _data_version["loaded"]:
+        with _lock:
+            if v > _data_version["loaded"]:
+                _load_disk_state()
+                _invalidate()
+                _HL_AGG_CACHE.update(key=None, val=None)
+                _data_version["loaded"] = v
 
 
 # ---------------------------------------------------------------------------
