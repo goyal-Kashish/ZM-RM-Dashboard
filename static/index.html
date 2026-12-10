@@ -377,6 +377,7 @@
       <div class="status-row">
         <span class="pulse" id="pulse-dot"></span>
         <span id="updated-text">connecting…</span>
+        <span id="viewer-name" style="font-size:12px;color:var(--muted,#667);margin-right:8px;cursor:pointer" title="Click to change">—</span>
         <button id="refresh">Refresh data</button>
       </div>
       <div class="upload-panel">
@@ -3370,6 +3371,35 @@ setView(currentView);
 fetch('/api/upload-appinstall-status').then(r => r.json()).then(s => { if(s.state === 'processing') pollAppJob(); }).catch(() => {});
 
 fetchDashboard(false);
+
+// Who's looking: the dashboard uses one shared login, so ask each person's
+// name once (remembered on this device) and log the visit with it.
+(function trackViewer(){
+  const el = document.getElementById('viewer-name');
+  const get = () => { try{ return localStorage.getItem('viewer_name') || ''; }catch(e){ return ''; } };
+  const set = v => { try{ localStorage.setItem('viewer_name', v); }catch(e){} };
+  const show = () => { el.textContent = get() ? `👤 ${get()} · change` : ''; };
+  const ask = (force) => new Promise(resolve => {
+    if(get() && !force){ resolve(get()); return; }
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0;background:rgba(15,30,50,.45);display:flex;align-items:center;justify-content:center;z-index:9999';
+    box.innerHTML = `<form style="background:#fff;border-radius:12px;padding:22px 24px;width:min(360px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.25);font-family:inherit">
+      <div style="font-weight:700;font-size:16px;margin-bottom:6px">Welcome 👋</div>
+      <div style="font-size:13px;color:#556;margin-bottom:12px">Please enter your name. We ask only once on this device.</div>
+      <input name="n" required minlength="2" maxlength="60" placeholder="Your full name" value="${escHtml(get())}"
+        style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #c9d2dc;border-radius:8px;font-size:14px">
+      <button style="margin-top:12px;width:100%;padding:9px;border:0;border-radius:8px;background:#1F3A5F;color:#fff;font-weight:700;cursor:pointer">Continue</button></form>`;
+    document.body.appendChild(box);
+    const f = box.querySelector('form'); f.n.focus();
+    f.addEventListener('submit', ev => { ev.preventDefault(); const v = f.n.value.trim().replace(/\s+/g, ' ');
+      if(v.length < 2) return; set(v); box.remove(); show(); resolve(v); });
+  });
+  el.addEventListener('click', () => ask(true));
+  ask(false).then(who => {
+    show();
+    fetch('/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ who }) }).catch(() => {});
+  });
+})();
 setInterval(() => fetchDashboard(false), 5 * 60 * 1000);
 </script>
 </body>
