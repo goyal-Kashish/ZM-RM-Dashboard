@@ -13,6 +13,7 @@ on locked-down Windows machines alike.
 """
 
 import io
+import re
 import datetime
 from collections import Counter, defaultdict
 
@@ -176,6 +177,16 @@ SALES_COLUMNS = ["GL USER ID", "Receipt", "Entered On", "Receipt Status", "Sale 
                  "Vertical", "mode", "turnover", "Claimed Location", "Regional Manager"]
 
 
+def payout_cycle(d):
+    """Partner payout cycle a sale date belongs to: 26th of the previous month
+    to the 25th -> labelled by the month it ends in (26 Oct-25 Nov = '2026-11')."""
+    if d.day >= 26:
+        y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    else:
+        y, m = d.year, d.month
+    return f"{y:04d}-{m:02d}"
+
+
 def parse_sales_dump(file_bytes, as_of=None):
     return parse_sales_rows(_iter_dicts(file_bytes, SALES_COLUMNS), as_of)
 
@@ -189,6 +200,9 @@ def parse_sales_rows(row_iter, as_of=None):
     by_claimer = {}
     glid_last_sale = {}
     glid_sale_dates = defaultdict(set)   # GLID -> every valid sale date (Top 3 HL 14-day conversion)
+    # Partner hostings: valid sales per Claimed Location per payout cycle, any vertical
+    loc_cycle = defaultdict(Counter)
+    loc_info = {}
 
     for r in row_iter:
         stats["rows_read"] += 1
@@ -212,6 +226,13 @@ def parse_sales_rows(row_iter, as_of=None):
             if iso > glid_last_sale.get(glid, ""):
                 glid_last_sale[glid] = iso
             glid_sale_dates[glid].add(iso)
+        if sd is not None and sd < as_of:
+            loc = re.sub(r"\s+", " ", str(r.get("Claimed Location") or "")).strip()
+            if loc and loc.lower() not in ("nan", "none", "-"):
+                loc_cycle[loc][payout_cycle(sd)] += 1
+                info = loc_info.setdefault(loc, {"rm": Counter(), "vertical": Counter()})
+                info["rm"][str(r.get("Regional Manager") or "").strip()] += 1
+                info["vertical"][str(r.get("Vertical") or "").strip()] += 1
         vname = _norm_text(r["Vertical"])
         vid = SALES_VERTICAL_IDS.get(vname)
         if not vid:
@@ -264,6 +285,10 @@ def parse_sales_rows(row_iter, as_of=None):
         "glid_last_sale": glid_last_sale,
         "glid_sale_dates": {g: sorted(v) for g, v in glid_sale_dates.items()},
         "first_sale_date": min((min(v) for v in glid_sale_dates.values()), default=None),
+        "loc_cycle": {loc: dict(c) for loc, c in loc_cycle.items()},
+        "loc_info": {loc: {"rm": i["rm"].most_common(1)[0][0] if i["rm"] else "",
+                           "vertical": i["vertical"].most_common(1)[0][0] if i["vertical"] else ""}
+                     for loc, i in loc_info.items()},
         "stats": dict(stats),
         "out_of_scope_verticals": dict(out_of_scope),
         "unknown_turnover_values": dict(unknown_turnover),
