@@ -311,6 +311,7 @@
   .tree-panel.ztp-mode .tree-header, .tree-panel.ztp-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(7, 95px);
   }
+  body.pt-mode .vertical-filter > :not(#ptype-wrap){ display:none !important; }
   .tree-panel.hl-mode .tree-header, .tree-panel.hl-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(6, 88px);
   }
@@ -445,6 +446,19 @@
           <div class="multiselect-options" id="location-options"></div>
         </div>
       </div>
+      <span id="ptype-wrap" style="display:none">
+      <label id="ptype-label">Partner type</label>
+      <div class="multiselect" id="ptype-multiselect">
+        <button type="button" class="multiselect-trigger" id="ptype-trigger" aria-haspopup="true" aria-expanded="false" style="min-width:140px">All types</button>
+        <div class="multiselect-panel" id="ptype-panel" hidden style="min-width:200px">
+          <div class="multiselect-actions">
+            <button type="button" id="ptype-all">Select All</button>
+            <button type="button" id="ptype-clear">Clear</button>
+          </div>
+          <div class="multiselect-options" id="ptype-options"></div>
+        </div>
+      </div>
+      </span>
       <span id="hlmeet-wrap" style="display:none">
       <label id="hlmeet-label">Meetings since 1 Jul</label>
       <div class="multiselect" id="hlmeet-multiselect">
@@ -529,8 +543,9 @@ let currentAppPeriod = 'aw1';       // latest full week
 try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl', 'partner'].includes(v)) currentView = v; }catch(e){}
 let currentVertical = 'all';
 let currentPartnerCycle = null;     // Partners tab: payout cycle 'YYYY-MM' (26th of prev month - 25th)
-let partnerType = 'all', partnerSearch = '';
-try{ const v = localStorage.getItem('partner_type'); if(v) partnerType = v; }catch(e){}
+let partnerTypes = [], partnerSearch = '';   // Partners tab: selected partner types (empty = all)
+const PARTNER_TYPES = ['Tele', 'TC Channel', 'Emerging', 'Other'];
+try{ const v = JSON.parse(localStorage.getItem('partner_types') || '[]'); if(Array.isArray(v)) partnerTypes = v.filter(t => PARTNER_TYPES.includes(t)); }catch(e){}
 let currentHlPeriod = 'all';        // Hot Leads tab: 'all' (since 1 Jul) or 'YYYY-MM'
 try{ const v = localStorage.getItem('hl_period'); if(v) currentHlPeriod = v; }catch(e){}
 let dashboardData = null;
@@ -691,8 +706,9 @@ function setView(v){
   // Turnover only applies to Performance (app installs and TP aren't split by it).
   document.getElementById('turnover-wrap').style.display = (v === 'perf' || v === 'act') ? 'contents' : 'none';
   document.getElementById('hlmeet-wrap').style.display = v === 'hl' ? 'contents' : 'none';
-  // Partners are not in the ZM / RM / Location tree: hide those filters there.
-  document.querySelector('.vertical-filter').style.visibility = v === 'partner' ? 'hidden' : '';
+  // Partners are not in the ZM / RM / Location tree: show only the partner-type filter there.
+  document.body.classList.toggle('pt-mode', v === 'partner');
+  document.getElementById('ptype-wrap').style.display = v === 'partner' ? 'contents' : 'none';
   document.getElementById('ask-claude').style.display = v === 'partner' ? 'none' : '';
   const tip = document.getElementById('act-tip'); if(tip) tip.style.display = 'none';
   if(dashboardData) renderAll();
@@ -2514,8 +2530,8 @@ function partnerCycleLabel(c, short){
 function partnerTypeOf(name){
   const m = /\(([^)]*)\)/.exec(name || ''); const t = m ? m[1].trim() : '';
   if(/^tele/i.test(t)) return 'Tele';
-  if(/top cities/i.test(t)) return 'FSF - Top Cities';
-  if(/^fsf/i.test(t)) return 'FSF';
+  if(/top cities/i.test(t)) return 'TC Channel';
+  if(/^fsf/i.test(t)) return 'Emerging';
   return 'Other';
 }
 function partnerShort(name){ return String(name || '').replace(/^NSD Channel Sales\s*\([^)]*\)\s*/i, '').trim() || name; }
@@ -2526,6 +2542,35 @@ function partnerRows(c){
     return { name: r.name, short: partnerShort(r.name), type: partnerTypeOf(r.name), rm: r.rm || '', hc: r.hc || 0, h,
              pph: r.hc > 0 ? h / r.hc : null, prevPph: (prev && r.hc > 0) ? hp / r.hc : null, merged: r.merged || [] };
   });
+}
+function ptypeText(){ return (!partnerTypes.length || partnerTypes.length === PARTNER_TYPES.length) ? 'All types' : partnerTypes.join(', '); }
+function setupPartnerTypeFilter(){
+  const trig = document.getElementById('ptype-trigger'), panel = document.getElementById('ptype-panel'),
+        opts = document.getElementById('ptype-options');
+  const paint = () => {
+    opts.innerHTML = PARTNER_TYPES.map(t => `<label class="multiselect-option"><input type="checkbox" value="${escHtml(t)}" ${partnerTypes.includes(t) ? 'checked' : ''}><span>${escHtml(t)}</span></label>`).join('');
+    trig.textContent = ptypeText();
+    trig.classList.toggle('has-selection', ptypeText() !== 'All types');
+  };
+  const apply = () => {
+    try{ localStorage.setItem('partner_types', JSON.stringify(partnerTypes)); }catch(e){}
+    paint(); if(dashboardData && currentView === 'partner') renderPartnerView();
+  };
+  trig.addEventListener('click', () => { panel.hidden = !panel.hidden; trig.setAttribute('aria-expanded', String(!panel.hidden)); });
+  opts.addEventListener('change', ev => {
+    const t = ev.target.value; if(!t) return;
+    partnerTypes = ev.target.checked ? [...new Set(partnerTypes.concat(t))] : partnerTypes.filter(x => x !== t);
+    if(partnerTypes.length === PARTNER_TYPES.length) partnerTypes = [];
+    apply();
+  });
+  document.getElementById('ptype-all').addEventListener('click', () => { partnerTypes = []; apply(); });
+  document.getElementById('ptype-clear').addEventListener('click', () => { partnerTypes = []; apply(); });
+  document.addEventListener('click', e => {
+    if(!panel.hidden && !document.getElementById('ptype-multiselect').contains(e.target)){
+      panel.hidden = true; trig.setAttribute('aria-expanded', 'false');
+    }
+  });
+  paint();
 }
 function renderPartnerView(){
   const panel = document.getElementById('funnel-panel');
@@ -2540,7 +2585,7 @@ function renderPartnerView(){
   const c = currentPartnerCycle || partnerDefaultCycle(pd.cycles);
   const all = partnerRows(c);
   const q = partnerSearch.trim().toLowerCase();
-  const rows = all.filter(r => (partnerType === 'all' || r.type === partnerType) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q)));
+  const rows = all.filter(r => (!partnerTypes.length || partnerTypes.includes(r.type)) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q)));
   const withHc = rows.filter(r => r.hc > 0);
   const tot = { hc: withHc.reduce((t, r) => t + r.hc, 0), h: rows.reduce((t, r) => t + r.h, 0), hHc: withHc.reduce((t, r) => t + r.h, 0) };
   tot.pph = tot.hc ? tot.hHc / tot.hc : null;
@@ -2551,7 +2596,7 @@ function renderPartnerView(){
   const isCur = c === currentCycleKey();
   const daysTot = Math.round((ce - cs) / 864e5) + 1;
   const daysDone = isCur ? Math.max(0, Math.min(daysTot, Math.floor((today - cs) / 864e5))) : daysTot;
-  const types = ['Tele', 'FSF - Top Cities', 'FSF', 'Other'].filter(t => all.some(r => r.type === t));
+  const types = PARTNER_TYPES.filter(t => all.some(r => r.type === t) && (!partnerTypes.length || partnerTypes.includes(t)));
   const byType = types.map(t => { const x = all.filter(r => r.type === t), xh = x.filter(r => r.hc > 0);
     const hc = xh.reduce((s, r) => s + r.hc, 0), h = x.reduce((s, r) => s + r.h, 0), hh = xh.reduce((s, r) => s + r.h, 0);
     return { t, n: x.length, hc, h, pph: hc ? hh / hc : null }; });
@@ -2563,8 +2608,7 @@ function renderPartnerView(){
     { label: 'Hostings', value: fmtNum(tot.h), sub: escHtml(partnerCycleLabel(c)) },
     { label: 'PPH (Hostings ÷ Budget HC)', value: fmt1(tot.pph), sub: isCur ? `${daysDone} of ${daysTot} days done` : 'full cycle' },
   ];
-  const sel = `<select id="pt-type" style="margin-right:8px">${['all'].concat(types).map(t => `<option value="${escHtml(t)}" ${t === partnerType ? 'selected' : ''}>${t === 'all' ? 'All partner types' : escHtml(t)}</option>`).join('')}</select>
-    <input id="pt-search" type="search" placeholder="Search partner / RM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
+  const sel = `<input id="pt-search" type="search" placeholder="Search partner / RM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
   const ni = pd.not_in_sheet || [];
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
@@ -2573,7 +2617,7 @@ function renderPartnerView(){
     </div>
     <div class="funnel-cards">${cards.map(k => `<div class="funnel-card"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`).join('')}</div>
     <div class="funnel-col" style="margin-top:14px">
-      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · all partner types</span></div>
+      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · ${escHtml(ptypeText())}</span></div>
       <table class="lead-table act-table"><thead><tr><th>Type</th><th>Partners</th><th>Budget HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
       ${byType.map(x => `<tr><td>${escHtml(x.t)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.hc)}</td><td>${fmtNum(x.h)}</td><td class="${x.pph !== null && overallAll !== null && x.pph < overallAll ? 'bad' : 'good'}">${fmt1(x.pph)}</td></tr>`).join('')}
       </tbody></table>
@@ -2592,7 +2636,6 @@ function renderPartnerView(){
       <table class="lead-table act-table"><thead><tr><th>Partner office</th><th>RM</th><th>Hostings (${escHtml(partnerCycleLabel(c, true))})</th></tr></thead><tbody>
       ${ni.map(e => `<tr><td>${escHtml(e.name)}</td><td>${escHtml(e.rm || '—')}</td><td>${fmtNum(e.h[c] || 0)}</td></tr>`).join('')}</tbody></table></details>` : ''}
     <p class="app-note"><b>Hostings</b> = valid sales (approved receipt, sale not cancelled, one per receipt, any vertical) whose <b>Claimed Location</b> is the partner, entered between the 26th of the previous month and the 25th. <b>PPH</b> = Hostings ÷ Budget HC. Partners with Budget HC 0 show "—" and are left out of the total PPH. A numbered office not in the sheet (e.g. "-2") is added to its parent office.</p>`;
-  panel.querySelector('#pt-type').addEventListener('change', e => { partnerType = e.target.value; try{ localStorage.setItem('partner_type', partnerType); }catch(x){} renderPartnerView(); });
   const si = panel.querySelector('#pt-search');
   si.addEventListener('input', e => { partnerSearch = e.target.value; const pos = e.target.selectionStart; renderPartnerView();
     const n = document.getElementById('pt-search'); n.focus(); try{ n.setSelectionRange(pos, pos); }catch(x){} });
@@ -3320,6 +3363,7 @@ appFileInput.addEventListener('change', async () => {
 document.querySelectorAll('#view-switch button').forEach(b =>
   b.addEventListener('click', () => setView(b.dataset.view)));
 setupHlMeetFilter();
+setupPartnerTypeFilter();
 setView(currentView);
 
 // If a file was already processing when the page opened, keep watching it.
