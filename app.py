@@ -2,6 +2,7 @@ import os
 import datetime
 import io
 import json
+import re
 import time
 import gzip
 from flask import Flask, jsonify, send_from_directory, request, Response
@@ -40,7 +41,8 @@ _PUSH_ONLY_PATHS = {"/api/push-data", "/api/push-location-sales",
                     "/api/push-appinstall", "/api/push-perf", "/api/push-hl", "/api/push-sales"}   # each checks X-Push-Token itself
 # push_local.py may also call these with X-Push-Token instead of a login, so
 # one daily run can restore everything (HC sheet, sales dump, status check).
-_TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/upload-sales-status", "/api/status"}
+_TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/upload-sales-status",
+                         "/api/upload-budget", "/api/status"}
 SERVER_STARTED_AT = time.time()
 
 
@@ -106,6 +108,7 @@ SALES_CACHE_FILE = os.path.join(os.path.dirname(__file__), "sales_cache.json")
 APPINSTALL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "appinstall_cache.json")
 PERF_CACHE_FILE = os.path.join(os.path.dirname(__file__), "perf_cache.json")
 HL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "hl_cache.json")
+BUDGET_CACHE_FILE = os.path.join(os.path.dirname(__file__), "budget_cache.json")
 VISIT_LOG_MAX_ENTRIES = 2000  # keep the file from growing unbounded over time
 
 _lock = Lock()
@@ -128,6 +131,8 @@ _state = {
     "perf_uploaded_at": 0,
     "hl": None,               # Hot Leads since 1 Jul (push_local.parse_hl_rows)
     "hl_uploaded_at": 0,
+    "budget": None,              # partner Budget HC sheet: {"rows": [[location, hc], ...], "file": name}
+    "budget_uploaded_at": 0,
     "_prepared": None,        # cached sales/app overlay on top of the Redash rows
 }
 
@@ -280,7 +285,7 @@ def _load_disk_state():
         except Exception:
             pass
     for key, path in (("sales", SALES_CACHE_FILE), ("appinstall", APPINSTALL_CACHE_FILE),
-                      ("perf", PERF_CACHE_FILE), ("hl", HL_CACHE_FILE)):
+                      ("perf", PERF_CACHE_FILE), ("hl", HL_CACHE_FILE), ("budget", BUDGET_CACHE_FILE)):
         if os.path.exists(path):
             try:
                 with open(path, "r") as f:
@@ -333,7 +338,8 @@ def _save_visit_log():
 
 
 _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
-                      SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE])
+                      SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE,
+                      BUDGET_CACHE_FILE])
 _load_disk_state()
 
 
@@ -465,6 +471,99 @@ def upload_hierarchy():
             pass
 
     return jsonify({"ok": True, "row_count": len(hierarchy_map)})
+
+
+def _parse_budget_sheet(file_bytes):
+    """Partner Budget HC sheet: a location / partner name column and a
+    budget column ('Target', 'Budget', 'Budget HC' or 'HC'). First sheet,
+    header in the first 10 rows."""
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    ws = wb.worksheets[0]
+    rows = list(ws.iter_rows(values_only=True))
+    for hi, hdr in enumerate(rows[:10]):
+        names = [str(c or "").strip().lower() for c in hdr]
+        loc_i = next((i for i, n in enumerate(names) if "location" in n or "partner" in n or n == "name"), None)
+        hc_i = next((i for i, n in enumerate(names) if n in ("target", "budget", "budget hc", "hc", "budget_hc")
+                     or "budget" in n), None)
+        if loc_i is not None and hc_i is not None:
+            break
+    else:
+        raise ValueError("couldn't find a 'Location Name' and a 'Target' / 'Budget HC' column")
+    out = []
+    for r in rows[hi + 1:]:
+        if loc_i >= len(r) or not r[loc_i]:
+            continue
+        name = " ".join(str(r[loc_i]).split())
+        try:
+            hc = float(r[hc_i]) if hc_i < len(r) and r[hc_i] not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            hc = 0.0
+        out.append([name, hc])
+    if not out:
+        raise ValueError("no partner rows found under the header")
+    return out
+
+
+@app.route("/api/upload-budget", methods=["POST"])
+def upload_budget():
+    file_bytes, err = _read_upload()
+    if err:
+        return err
+    try:
+        rows = _parse_budget_sheet(file_bytes)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Couldn't read the Budget HC sheet: {e}"}), 400
+    data = {"rows": rows, "file": getattr(request.files.get("file"), "filename", "")}
+    with _lock:
+        _state["budget"] = data
+        _state["budget_uploaded_at"] = time.time()
+        _invalidate()
+        _save_json(BUDGET_CACHE_FILE, data, _state["budget_uploaded_at"])
+    return jsonify({"ok": True, "row_count": len(rows)})
+
+
+def _loc_key(name):
+    return " ".join(str(name or "").lower().split())
+
+
+def _partner_payload():
+    """Partner tab: hostings (valid sales by Claimed Location) per payout cycle
+    (26th-25th) and Budget HC from the uploaded sheet. Sales of a numbered
+    sub-office ('Neha Communication-2 Kolhapur') that isn't in the sheet are
+    added to its parent ('Neha Communication Kolhapur') when that is."""
+    budget, sales = _state["budget"], _state["sales"] or {}
+    loc_cycle = sales.get("loc_cycle")
+    if not budget or loc_cycle is None:
+        return {"ready": False, "has_budget": bool(budget), "has_sales": loc_cycle is not None}
+    info = sales.get("loc_info") or {}
+    sheet = {_loc_key(n): (n, hc) for n, hc in budget["rows"]}
+    rows = {k: {"name": n, "hc": hc, "rm": "", "h": {}, "merged": []} for k, (n, hc) in sheet.items()}
+    extra = {}
+    for loc, cyc in loc_cycle.items():
+        k = _loc_key(loc)
+        target = k if k in rows else None
+        if target is None:
+            parent = re.sub(r"-\d+(?=\s|,|$)", "", k, count=1)
+            if parent != k and parent in rows:
+                target = parent
+                rows[target]["merged"].append(loc)
+        if target is None:
+            if "channel sales" in k:          # a partner office missing from the sheet
+                e = extra.setdefault(k, {"name": loc, "h": {}, "rm": (info.get(loc) or {}).get("rm", "")})
+                for c, n in cyc.items():
+                    e["h"][c] = e["h"].get(c, 0) + n
+            continue
+        row = rows[target]
+        for c, n in cyc.items():
+            row["h"][c] = row["h"].get(c, 0) + n
+        if not row["rm"]:
+            row["rm"] = (info.get(loc) or {}).get("rm", "")
+    cycles = sorted({c for cyc in loc_cycle.values() for c in cyc})
+    return {"ready": True, "cycles": cycles, "rows": list(rows.values()),
+            "not_in_sheet": sorted(extra.values(), key=lambda e: e["name"]),
+            "sales_from": sales.get("first_sale_date"), "sales_to": sales.get("as_of"),
+            "budget_file": budget.get("file"), "budget_uploaded_at": _state["budget_uploaded_at"]}
 
 
 @app.route("/api/hierarchy-status")
@@ -812,6 +911,8 @@ def api_status():
                "rows": len((_state["hl"] or {}).get("rows") or [])},
         "hierarchy": {"loaded": _state["hierarchy_map"] is not None, "at": _state["hierarchy_uploaded_at"] or None,
                       "rows": _state["hierarchy_row_count"]},
+        "budget": {"loaded": _state["budget"] is not None, "at": _state["budget_uploaded_at"] or None,
+                   "rows": len((_state["budget"] or {}).get("rows") or [])},
         "sales": {"loaded": _state["sales"] is not None, "at": _state["sales_uploaded_at"] or None,
                   "as_of": sales.get("as_of")},
     })
@@ -987,6 +1088,7 @@ def api_dashboard_data():
             "sales_from": (_state["sales"] or {}).get("first_sale_date"),
             "sales_to": (_state["sales"] or {}).get("as_of")}
         payload["hl_emp"] = _hl_bucket_agg(hl)
+        payload["partner"] = _partner_payload()
         payload["extras_report"] = computed.get("extras_report", {})
         payload["available_verticals"] = get_available_verticals(_state["redash_rows"])
         return gzip_json_response(payload)
