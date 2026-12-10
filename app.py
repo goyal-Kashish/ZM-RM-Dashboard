@@ -5,7 +5,7 @@ import json
 import re
 import time
 import gzip
-from flask import Flask, jsonify, send_from_directory, request, Response
+from flask import Flask, jsonify, send_from_directory, request, Response, g
 from threading import Lock, Thread
 
 from dashboard_logic import merge_and_build_tree, tree_payload, normalize_id, apply_authoritative_location_sales, compute_company_headcount_by_rm_location, EMPLOYEE_ID_FIELD
@@ -83,6 +83,22 @@ def _require_dashboard_login():
             401,
             {"WWW-Authenticate": 'Basic realm="ZM/RM/Location Dashboard"'},
         )
+    # "Log out everyone": a device must have re-entered the login since the
+    # last log-out (cookie login_epoch == current epoch). Browsers keep Basic
+    # auth logins, so we answer 401 once to make them ask again.
+    if request.path in ("/", "/visits", "/api/dashboard-data"):
+        ep = _login_epoch()
+        if request.cookies.get("login_epoch") != ep:
+            if request.path.startswith("/api/"):
+                return jsonify({"ok": False, "relogin": True, "error": "Please log in again."}), 401
+            if request.cookies.get("relogin_pending") == ep:
+                g.set_login_epoch = ep          # the login was just typed in again: accept it
+            else:
+                resp = Response("You have been logged out. Please log in again.", 401,
+                                {"WWW-Authenticate": 'Basic realm="ZM/RM/Location Dashboard"'})
+                resp.set_cookie("relogin_pending", ep, max_age=900, httponly=True,
+                                secure=_is_https(), samesite="Lax")
+                return resp
     # Visits are logged by the page itself (POST /api/visit, once per page
     # load) so the viewer's own name -- asked once and remembered on that
     # device -- can go with the shared login.
@@ -92,6 +108,31 @@ def _require_dashboard_login():
         _append_visit({"name": auth.username, "who": who, "ts": time.time(),
                        "ip": request.headers.get("X-Forwarded-For", request.remote_addr or "")})
     return None
+
+
+LOGIN_EPOCH_FILE = os.path.join(os.path.dirname(__file__), "login_epoch.txt")
+
+
+def _login_epoch():
+    try:
+        with open(LOGIN_EPOCH_FILE) as f:
+            return f.read().strip() or "0"
+    except Exception:
+        return "0"
+
+
+def _is_https():
+    return request.is_secure or request.headers.get("X-Forwarded-Proto", "") == "https"
+
+
+@app.after_request
+def _set_login_epoch_cookie(resp):
+    ep = getattr(g, "set_login_epoch", None)
+    if ep is not None:
+        resp.set_cookie("login_epoch", ep, max_age=365 * 86400, httponly=True,
+                        secure=_is_https(), samesite="Lax")
+        resp.delete_cookie("relogin_pending")
+    return resp
 
 
 HIERARCHY_FILE = os.path.join(os.path.dirname(__file__), "hierarchy_upload.xlsx")
@@ -397,7 +438,7 @@ def _append_visit(entry):
 
 _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
                       SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE,
-                      BUDGET_CACHE_FILE, VISIT_LOG_CACHE_FILE])
+                      BUDGET_CACHE_FILE, VISIT_LOG_CACHE_FILE, LOGIN_EPOCH_FILE])
 _load_disk_state()
 _data_version["loaded"] = _read_data_version()
 
@@ -1005,6 +1046,17 @@ def visit_log():
     return jsonify({"ok": True, "count": len(entries), "entries": entries})
 
 
+@app.route("/api/logout-all", methods=["POST"])
+def logout_all():
+    """Every device has to type the login again (the password stays the same)."""
+    ep = str(int(time.time()))
+    with open(LOGIN_EPOCH_FILE, "w") as f:
+        f.write(ep)
+    _schedule_backup(LOGIN_EPOCH_FILE, bump=False)
+    g.set_login_epoch = ep       # the person who pressed it stays logged in
+    return jsonify({"ok": True})
+
+
 @app.route("/api/visit", methods=["POST"])
 def api_visit():
     return jsonify({"ok": True})      # logged in _require_dashboard_login
@@ -1038,6 +1090,8 @@ def visits_page():
 .sub{{color:#667;font-size:13px;margin-bottom:16px}} table{{border-collapse:collapse;margin-bottom:28px;font-size:14px}}
 th,td{{border:1px solid #d8dee6;padding:6px 12px;text-align:left}} th{{background:#1F3A5F;color:#fff}}
 td:nth-child(n+2){{font-variant-numeric:tabular-nums}}</style></head><body>
+<form method="post" action="/api/logout-all" style="float:right" onsubmit="if(!confirm('Log out EVERY device? Everyone (except you) will have to type the dashboard login and password again. The password stays the same.')) return false; fetch('/api/logout-all',{{method:'POST'}}).then(()=>alert('Done - all other devices are logged out.')); return false;">
+<button style="background:#B42318;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer">Log out all devices</button></form>
 <h1>Who opened the dashboard</h1>
 <div class="sub">{len(entries)} visits logged since {since} (IST) · one visit = one page load · name = what the person typed the first time they opened the dashboard on that device</div>
 <table><tr><th>Name</th><th>Visits</th><th>Last 7 days</th><th>Days active</th><th>Last visit</th><th>First visit</th></tr>{rows}</table>
