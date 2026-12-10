@@ -3083,6 +3083,7 @@ async function fetchDashboard(force){
     params.set('vertical', currentVertical);
     const res = await fetch('/api/dashboard-data?' + params.toString(), { headers: {'Accept-Encoding':'gzip'} });
     const payload = await res.json();
+    if(payload && payload.relogin){ location.reload(); return; }   // logged out by "Log out all devices"
     if(!payload.ok){
       pulseDot.className = 'pulse error';
       contentEl.innerHTML = `<div class="error-banner">Couldn't load data.<br><code>${escHtml(payload.error)}</code></div>`;
