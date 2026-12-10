@@ -344,6 +344,10 @@ def print_status(dashboard_url, push_token):
         ("HC sheet (L1 mapping, Activation)", h["loaded"], f"{h['rows']} employees, uploaded {when(h['at'])}"),
         ("Sales dump (Activation, sales)", sa["loaded"], f"as of {sa['as_of']}, uploaded {when(sa['at'])}"),
     ]
+    if "budget" in st:
+        b = st["budget"]
+        lines.append(("Partner Budget HC sheet (Partners tab)", b["loaded"],
+                      f"{b['rows']} partners, uploaded {when(b['at'])}"))
     all_ok = True
     for name, ok, detail in lines:
         print(f"  [{'OK' if ok else 'MISSING'}] {name}{(' -- ' + detail) if ok else ''}")
@@ -574,7 +578,8 @@ def main():
 
     # --- 5. HC sheet + sales dump from local folders (optional) ---
     for env_name, folder, endpoint, label in (("HC_FILE", "HC", "/api/upload-hierarchy", "HC sheet"),
-                                              ("SALES_FILE", "SALES", "/api/upload-sales", "Sales dump")):
+                                              ("SALES_FILE", "SALES", "/api/upload-sales", "Sales dump"),
+                                              ("BUDGET_FILE", "BUDGET", "/api/upload-budget", "Budget HC sheet")):
         path = _newest_file(env_name, folder)
         if path:
             print()
