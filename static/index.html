@@ -459,6 +459,28 @@
           <div class="multiselect-options" id="ptype-options"></div>
         </div>
       </div>
+      <label id="ptzm-label">ZM</label>
+      <div class="multiselect" id="ptzm-multiselect">
+        <button type="button" class="multiselect-trigger" id="ptzm-trigger" aria-haspopup="true" aria-expanded="false" style="min-width:140px">All ZMs</button>
+        <div class="multiselect-panel" id="ptzm-panel" hidden style="min-width:220px">
+          <div class="multiselect-actions">
+            <button type="button" id="ptzm-all">Select All</button>
+            <button type="button" id="ptzm-clear">Clear</button>
+          </div>
+          <div class="multiselect-options" id="ptzm-options"></div>
+        </div>
+      </div>
+      <label id="ptrm-label">RM</label>
+      <div class="multiselect" id="ptrm-multiselect">
+        <button type="button" class="multiselect-trigger" id="ptrm-trigger" aria-haspopup="true" aria-expanded="false" style="min-width:140px">All RMs</button>
+        <div class="multiselect-panel" id="ptrm-panel" hidden style="min-width:220px">
+          <div class="multiselect-actions">
+            <button type="button" id="ptrm-all">Select All</button>
+            <button type="button" id="ptrm-clear">Clear</button>
+          </div>
+          <div class="multiselect-options" id="ptrm-options"></div>
+        </div>
+      </div>
       </span>
       <span id="hlmeet-wrap" style="display:none">
       <label id="hlmeet-label">Meetings since 1 Jul</label>
@@ -545,6 +567,9 @@ try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act
 let currentVertical = 'all';
 let currentPartnerCycle = null;     // Partners tab: payout cycle 'YYYY-MM' (26th of prev month - 25th)
 let partnerTypes = [], partnerSearch = '';   // Partners tab: selected partner types (empty = all)
+let partnerZms = [], partnerRms = [];        // Partners tab: selected ZMs / RMs (empty = all)
+try{ const v = JSON.parse(localStorage.getItem('partner_zms') || '[]'); if(Array.isArray(v)) partnerZms = v; }catch(e){}
+try{ const v = JSON.parse(localStorage.getItem('partner_rms') || '[]'); if(Array.isArray(v)) partnerRms = v; }catch(e){}
 const PARTNER_TYPES = ['Tele', 'TC Channel', 'Emerging', 'Other'];
 try{ const v = JSON.parse(localStorage.getItem('partner_types') || '[]'); if(Array.isArray(v)) partnerTypes = v.filter(t => PARTNER_TYPES.includes(t)); }catch(e){}
 let currentHlPeriod = 'all';        // Hot Leads tab: 'all' (since 1 Jul) or 'YYYY-MM'
@@ -2540,7 +2565,7 @@ function partnerRows(c){
   const pd = dashboardData.partner, prev = pd.cycles[pd.cycles.indexOf(c) - 1];
   return pd.rows.map(r => {
     const h = r.h[c] || 0, hp = prev ? (r.h[prev] || 0) : null;
-    return { name: r.name, short: partnerShort(r.name), type: partnerTypeOf(r.name), rm: r.rm || '', hc: r.hc || 0, h,
+    return { name: r.name, short: partnerShort(r.name), type: partnerTypeOf(r.name), rm: r.rm || '', zm: r.zm || '', hc: r.hc || 0, h,
              pph: r.hc > 0 ? h / r.hc : null, prevPph: (prev && r.hc > 0) ? hp / r.hc : null, merged: r.merged || [] };
   });
 }
@@ -2573,7 +2598,58 @@ function setupPartnerTypeFilter(){
   });
   paint();
 }
+const PT_NONE = '(not mapped)';
+function ptZmOf(r){ return r.zm || PT_NONE; }
+function ptRmOf(r){ return r.rm || PT_NONE; }
+function ptAllRows(){ const pd = dashboardData && dashboardData.partner; return pd && pd.ready ? pd.rows.concat(pd.not_in_sheet || []) : []; }
+function ptZmOptions(){ return [...new Set(ptAllRows().map(ptZmOf))].sort((a, b) => (a === PT_NONE) - (b === PT_NONE) || a.localeCompare(b)); }
+function ptRmOptions(){ return [...new Set(ptAllRows().filter(r => !partnerZms.length || partnerZms.includes(ptZmOf(r))).map(ptRmOf))]
+  .sort((a, b) => (a === PT_NONE) - (b === PT_NONE) || a.localeCompare(b)); }
+function ptPassHier(r){ return (!partnerZms.length || partnerZms.includes(ptZmOf(r))) && (!partnerRms.length || partnerRms.includes(ptRmOf(r))); }
+function ptHierText(){ const p = []; if(partnerZms.length) p.push('ZM: ' + partnerZms.join(', ')); if(partnerRms.length) p.push('RM: ' + partnerRms.join(', ')); return p.join(' · '); }
+const ptMulti = {};
+function setupPartnerHierFilter(k, label, getOpts, getSel, setSel, storeKey){
+  const trig = document.getElementById(`pt${k}-trigger`), panel = document.getElementById(`pt${k}-panel`),
+        opts = document.getElementById(`pt${k}-options`);
+  const text = () => !getSel().length ? `All ${label}s` : (getSel().length === 1 ? getSel()[0] : `${getSel().length} ${label}s`);
+  const paint = () => {
+    const o = getOpts();
+    opts.innerHTML = o.length ? o.map(t => `<label class="multiselect-option"><input type="checkbox" value="${escHtml(t)}" ${getSel().includes(t) ? 'checked' : ''}><span>${escHtml(t)}</span></label>`).join('')
+                              : `<div class="app-note" style="padding:6px 10px">No data yet</div>`;
+    trig.textContent = text(); trig.title = getSel().join(', ');
+    trig.classList.toggle('has-selection', getSel().length > 0);
+  };
+  const apply = () => {
+    try{ localStorage.setItem(storeKey, JSON.stringify(getSel())); }catch(e){}
+    if(k === 'zm'){   // keep only RMs that still belong to the chosen ZMs
+      const ok = new Set(ptRmOptions()); partnerRms = partnerRms.filter(x => ok.has(x));
+      try{ localStorage.setItem('partner_rms', JSON.stringify(partnerRms)); }catch(e){}
+    }
+    Object.values(ptMulti).forEach(f => f());
+    if(dashboardData && currentView === 'partner') renderPartnerView();
+  };
+  trig.addEventListener('click', () => { paint(); panel.hidden = !panel.hidden; trig.setAttribute('aria-expanded', String(!panel.hidden)); });
+  opts.addEventListener('change', ev => {
+    const t = ev.target.value; if(!t) return;
+    let v = ev.target.checked ? [...new Set(getSel().concat(t))] : getSel().filter(x => x !== t);
+    if(v.length && v.length === getOpts().length) v = [];
+    setSel(v); apply();
+  });
+  document.getElementById(`pt${k}-all`).addEventListener('click', () => { setSel([]); apply(); });
+  document.getElementById(`pt${k}-clear`).addEventListener('click', () => { setSel([]); apply(); });
+  document.addEventListener('click', e => {
+    if(!panel.hidden && !document.getElementById(`pt${k}-multiselect`).contains(e.target)){
+      panel.hidden = true; trig.setAttribute('aria-expanded', 'false');
+    }
+  });
+  ptMulti[k] = paint; paint();
+}
 function renderPartnerView(){
+  if(ptAllRows().length){   // drop saved selections that no longer exist in the data
+    const z = new Set(ptZmOptions()); partnerZms = partnerZms.filter(x => z.has(x));
+    const r = new Set(ptRmOptions()); partnerRms = partnerRms.filter(x => r.has(x));
+  }
+  Object.values(ptMulti).forEach(f => f());
   const panel = document.getElementById('funnel-panel');
   const pd = dashboardData.partner;
   if(!pd || !pd.ready){
@@ -2584,9 +2660,9 @@ function renderPartnerView(){
     return;
   }
   const c = currentPartnerCycle || partnerDefaultCycle(pd.cycles);
-  const all = partnerRows(c);
+  const all = partnerRows(c).filter(ptPassHier);
   const q = partnerSearch.trim().toLowerCase();
-  const rows = all.filter(r => (!partnerTypes.length || partnerTypes.includes(r.type)) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q)));
+  const rows = all.filter(r => (!partnerTypes.length || partnerTypes.includes(r.type)) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q) || r.zm.toLowerCase().includes(q)));
   const withHc = rows.filter(r => r.hc > 0);
   const tot = { hc: withHc.reduce((t, r) => t + r.hc, 0), h: rows.reduce((t, r) => t + r.h, 0), hHc: withHc.reduce((t, r) => t + r.h, 0) };
   tot.pph = tot.hc ? tot.hHc / tot.hc : null;
@@ -2609,8 +2685,8 @@ function renderPartnerView(){
     { label: 'Hostings', value: fmtNum(tot.h), sub: escHtml(partnerCycleLabel(c)) },
     { label: 'PPH (Hostings ÷ Budget HC)', value: fmt1(tot.pph), sub: isCur ? `${daysDone} of ${daysTot} days done` : 'full cycle' },
   ];
-  const sel = `<input id="pt-search" type="search" placeholder="Search partner / RM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
-  const ni = pd.not_in_sheet || [];
+  const sel = `<input id="pt-search" type="search" placeholder="Search partner / RM / ZM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
+  const ni = (pd.not_in_sheet || []).filter(ptPassHier).filter(e => !partnerTypes.length || partnerTypes.includes(partnerTypeOf(e.name)));
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
       <span class="app-note" style="margin:0">${escHtml(partnerCycleLabel(c))} · hostings from the sales dump (${escHtml(pd.sales_from || '')} to ${escHtml(pd.sales_to || '')}) · Budget HC: ${escHtml(pd.budget_file || 'uploaded sheet')}</span>
@@ -2618,7 +2694,7 @@ function renderPartnerView(){
     </div>
     <div class="funnel-cards">${cards.map(k => `<div class="funnel-card"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`).join('')}</div>
     <div class="funnel-col" style="margin-top:14px">
-      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · ${escHtml(ptypeText())}</span></div>
+      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · ${escHtml(ptypeText())}${ptHierText() ? ' · ' + escHtml(ptHierText()) : ''}</span></div>
       <table class="lead-table act-table"><thead><tr><th>Type</th><th>Partners</th><th>Budget HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
       ${byType.map(x => `<tr><td>${escHtml(x.t)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.hc)}</td><td>${fmtNum(x.h)}</td><td class="${x.pph !== null && overallAll !== null && x.pph < overallAll ? 'bad' : 'good'}">${fmt1(x.pph)}</td></tr>`).join('')}
       </tbody></table>
@@ -2626,23 +2702,23 @@ function renderPartnerView(){
     <div class="funnel-col" style="margin-top:14px">
       <div class="funnel-header"><h2>Partner-wise hostings &amp; PPH</h2><span class="sub">sorted by PPH · red = below the overall PPH (${fmt1(tot.pph)})</span></div>
       <div class="act-scroll"><table class="lead-table act-table" id="pt-table"><thead><tr>
-        <th style="width:38%">Partner</th><th>Type</th><th>RM</th><th>Budget HC</th><th>Hostings</th><th>PPH</th><th>Prev cycle PPH</th></tr></thead><tbody>
+        <th style="width:34%">Partner</th><th>Type</th><th>ZM</th><th>RM</th><th>Budget HC</th><th>Hostings</th><th>PPH</th><th>Prev cycle PPH</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.short)}</div>${r.merged.length ? `<div class="lead-sub">incl. ${escHtml(r.merged.map(partnerShort).join(', '))}</div>` : ''}</td>
-        <td>${escHtml(r.type)}</td><td>${escHtml(r.rm || '—')}</td><td>${r.hc ? fmtNum(r.hc) : '0'}</td><td>${fmtNum(r.h)}</td>
+        <td>${escHtml(r.type)}</td><td>${escHtml(r.zm || '—')}</td><td>${escHtml(r.rm || '—')}</td><td>${r.hc ? fmtNum(r.hc) : '0'}</td><td>${fmtNum(r.h)}</td>
         <td class="${cls(r.pph)}">${fmt1(r.pph)}</td><td>${fmt1(r.prevPph)}</td></tr>`).join('')}
-      <tr style="font-weight:700;background:var(--navy-soft,#eef2f7)"><td>Total</td><td></td><td></td><td>${fmtNum(tot.hc)}</td><td>${fmtNum(tot.h)}</td><td>${fmt1(tot.pph)}</td><td></td></tr>
+      <tr style="font-weight:700;background:var(--navy-soft,#eef2f7)"><td>Total</td><td></td><td></td><td></td><td>${fmtNum(tot.hc)}</td><td>${fmtNum(tot.h)}</td><td>${fmt1(tot.pph)}</td><td></td></tr>
       </tbody></table></div>
     </div>
     ${ni.length ? `<details style="margin-top:12px"><summary class="app-note" style="cursor:pointer">${ni.length} partner offices have sales but aren't in the Budget HC sheet (not counted above)</summary>
-      <table class="lead-table act-table"><thead><tr><th>Partner office</th><th>RM</th><th>Hostings (${escHtml(partnerCycleLabel(c, true))})</th></tr></thead><tbody>
-      ${ni.map(e => `<tr><td>${escHtml(e.name)}</td><td>${escHtml(e.rm || '—')}</td><td>${fmtNum(e.h[c] || 0)}</td></tr>`).join('')}</tbody></table></details>` : ''}
+      <table class="lead-table act-table"><thead><tr><th>Partner office</th><th>ZM</th><th>RM</th><th>Hostings (${escHtml(partnerCycleLabel(c, true))})</th></tr></thead><tbody>
+      ${ni.map(e => `<tr><td>${escHtml(e.name)}</td><td>${escHtml(e.zm || '—')}</td><td>${escHtml(e.rm || '—')}</td><td>${fmtNum(e.h[c] || 0)}</td></tr>`).join('')}</tbody></table></details>` : ''}
     <p class="app-note"><b>Hostings</b> = valid sales (approved receipt, sale not cancelled, one per receipt, any vertical) whose <b>Claimed Location</b> is the partner, entered between the 26th of the previous month and the 25th. <b>PPH</b> = Hostings ÷ Budget HC. Partners with Budget HC 0 show "—" and are left out of the total PPH. A numbered office not in the sheet (e.g. "-2") is added to its parent office.</p>`;
   const si = panel.querySelector('#pt-search');
   si.addEventListener('input', e => { partnerSearch = e.target.value; const pos = e.target.selectionStart; renderPartnerView();
     const n = document.getElementById('pt-search'); n.focus(); try{ n.setSelectionRange(pos, pos); }catch(x){} });
   panel.querySelector('#pt-download').addEventListener('click', () => {
-    const head = ['Partner', 'Type', 'RM', 'Budget HC', 'Hostings', 'PPH', 'Prev cycle PPH', 'Includes'];
-    const csv = [head].concat(rows.map(r => [r.name, r.type, r.rm, r.hc, r.h, r.pph === null ? '' : r.pph.toFixed(2), r.prevPph === null ? '' : r.prevPph.toFixed(2), r.merged.join(' | ')]))
+    const head = ['Partner', 'Type', 'ZM', 'RM', 'Budget HC', 'Hostings', 'PPH', 'Prev cycle PPH', 'Includes'];
+    const csv = [head].concat(rows.map(r => [r.name, r.type, r.zm, r.rm, r.hc, r.h, r.pph === null ? '' : r.pph.toFixed(2), r.prevPph === null ? '' : r.prevPph.toFixed(2), r.merged.join(' | ')]))
       .map(a => a.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `partner_pph_${c}.csv`; a.click();
@@ -3366,6 +3442,8 @@ document.querySelectorAll('#view-switch button').forEach(b =>
   b.addEventListener('click', () => setView(b.dataset.view)));
 setupHlMeetFilter();
 setupPartnerTypeFilter();
+setupPartnerHierFilter('zm', 'ZM', ptZmOptions, () => partnerZms, v => { partnerZms = v; }, 'partner_zms');
+setupPartnerHierFilter('rm', 'RM', ptRmOptions, () => partnerRms, v => { partnerRms = v; }, 'partner_rms');
 setView(currentView);
 
 // If a file was already processing when the page opened, keep watching it.
