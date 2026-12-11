@@ -7,6 +7,7 @@ import time
 import gzip
 from flask import Flask, jsonify, send_from_directory, request, Response, g
 from threading import Lock, Thread
+from collections import Counter
 
 from dashboard_logic import merge_and_build_tree, tree_payload, normalize_id, apply_authoritative_location_sales, compute_company_headcount_by_rm_location, EMPLOYEE_ID_FIELD
 import ingest
@@ -543,6 +544,7 @@ def parse_hierarchy_file(file_bytes):
         raise ValueError(f"Uploaded sheet is missing expected column(s): {missing}")
 
     col_idx = {name: header.index(name) for name in required}
+    loc_col = header.index("Location") if "Location" in header else None
 
     hierarchy_map = {}
     for row in rows_iter:
@@ -558,6 +560,7 @@ def parse_hierarchy_file(file_bytes):
             "am": row[col_idx["L3 Name"]],
             "rm": row[col_idx["L4 Name"]],
             "zm": row[col_idx["L5 Name"]],
+            "loc": row[loc_col] if loc_col is not None else None,
         }
     return hierarchy_map
 
@@ -642,6 +645,42 @@ def _loc_key(name):
     return " ".join(str(name or "").lower().split())
 
 
+def _name_key(n):
+    n = re.sub(r"^direct-\s*", "", str(n or "").strip(), flags=re.I)
+    return re.sub(r"\s+", " ", n).lower()
+
+
+def _rm_to_zm():
+    """RM name -> ZM name, from the uploaded HC (L4 -> L5, most common pairing)."""
+    cnt = {}
+    for h in (_state["hierarchy_map"] or {}).values():
+        rm, zm = _name_key(h.get("rm")), re.sub(r"^direct-\s*", "", str(h.get("zm") or "").strip(), flags=re.I)
+        if rm and zm:
+            cnt.setdefault(rm, Counter())[zm] += 1
+    return {rm: c.most_common(1)[0][0] for rm, c in cnt.items()}
+
+
+def _loc_hierarchy():
+    """Location -> (RM, ZM) from the L1s posted there (Redash rows + uploaded HC),
+    i.e. the same mapping the other tabs use. Most common pairing wins."""
+    from dashboard_logic import LOCATION_FIELD
+    hmap = _state["hierarchy_map"] or {}
+    cnt = {}
+    pairs = [(h, h.get("loc")) for h in hmap.values()]              # HC "Location" column
+    if not any(loc for _, loc in pairs):                             # older HC cache: use Redash rows
+        pairs = [(hmap.get(normalize_id(row.get(EMPLOYEE_ID_FIELD))), row.get(LOCATION_FIELD))
+                 for row in _state["redash_rows"] or []]
+    for h, loc in pairs:
+        if not h or not loc or not h.get("rm"):
+            continue
+        zm = re.sub(r"^direct-\s*", "", str(h.get("zm") or "").strip(), flags=re.I)
+        rm = str(h["rm"]).strip()
+        if re.match(r"^direct-", rm, flags=re.I):        # no RM: L1s report straight to the ZM
+            rm = "Direct – " + (zm or re.sub(r"^direct-\s*", "", rm, flags=re.I))
+        cnt.setdefault(_loc_key(loc), Counter())[(rm, zm)] += 1
+    return {k: c.most_common(1)[0][0] for k, c in cnt.items()}
+
+
 def _partner_payload():
     """Partner tab: hostings (valid sales by Claimed Location) per payout cycle
     (26th-25th) and Budget HC from the uploaded sheet. Sales of a numbered
@@ -652,6 +691,7 @@ def _partner_payload():
     if not budget or loc_cycle is None:
         return {"ready": False, "has_budget": bool(budget), "has_sales": loc_cycle is not None}
     info = sales.get("loc_info") or {}
+    rm_zm = _rm_to_zm()
     sheet = {_loc_key(n): (n, hc) for n, hc in budget["rows"]}
     rows = {k: {"name": n, "hc": hc, "rm": "", "h": {}, "merged": []} for k, (n, hc) in sheet.items()}
     extra = {}
@@ -674,6 +714,12 @@ def _partner_payload():
             row["h"][c] = row["h"].get(c, 0) + n
         if not row["rm"]:
             row["rm"] = (info.get(loc) or {}).get("rm", "")
+    loc_h = _loc_hierarchy()
+    for k, r in list(rows.items()) + list(extra.items()):
+        if k in loc_h:                       # RM / ZM of the L1s posted at this partner
+            r["rm"], r["zm"] = loc_h[k][0], loc_h[k][1] or rm_zm.get(_name_key(loc_h[k][0]), "")
+        else:                                # else RM from the sales dump, ZM via the HC
+            r["zm"] = rm_zm.get(_name_key(r["rm"]), "") if r["rm"] else ""
     cycles = sorted({c for cyc in loc_cycle.values() for c in cyc})
     return {"ready": True, "cycles": cycles, "rows": list(rows.values()),
             "not_in_sheet": sorted(extra.values(), key=lambda e: e["name"]),
