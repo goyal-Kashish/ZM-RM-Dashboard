@@ -315,6 +315,11 @@
   .tree-panel.hl-mode .tree-header, .tree-panel.hl-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(6, 88px);
   }
+  .tree-panel.pt-tree .tree-header, .tree-panel.pt-tree .tree-row{
+    grid-template-columns: minmax(240px,2fr) repeat(6, 92px);
+  }
+  .tree-panel.pt-tree .depth-2{ cursor:default; }
+  .tree-panel.pt-tree .depth-2:hover .name-cell{ text-decoration:none; }
   .hl-dl{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--navy); background:var(--navy); color:#fff;
     border-radius:7px; padding:6px 14px; font-size:13px; font-weight:600; cursor:pointer; }
   .hl-dl:disabled{ opacity:.6; cursor:wait; }
@@ -742,7 +747,7 @@ function setView(v){
 
 // Dispatchers: everything that used to call renderTree()/renderFunnel()
 // now renders whichever view is active.
-function renderTree(){ if(currentView === 'partner'){ contentEl.innerHTML = ''; return; } if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
+function renderTree(){ if(currentView === 'partner'){ renderPartnerTree(); return; } if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
 function renderFunnel(){ if(currentView === 'partner'){ renderPartnerView(); return; } if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
 
 function renderAll(){
@@ -2566,6 +2571,7 @@ function partnerRows(c){
   return pd.rows.map(r => {
     const h = r.h[c] || 0, hp = prev ? (r.h[prev] || 0) : null;
     return { name: r.name, short: partnerShort(r.name), type: partnerTypeOf(r.name), rm: r.rm || '', zm: r.zm || '', hc: r.hc || 0, h,
+             hc0: r.hc0 || 0, prevH: hp,
              pph: r.hc > 0 ? h / r.hc : null, prevPph: (prev && r.hc > 0) ? hp / r.hc : null, merged: r.merged || [] };
   });
 }
@@ -2644,6 +2650,76 @@ function setupPartnerHierFilter(k, label, getOpts, getSel, setSel, storeKey){
   });
   ptMulti[k] = paint; paint();
 }
+let ptLevel = 'ZM';
+try{ const v = localStorage.getItem('pt_level'); if(['ZM', 'RM', 'Location'].includes(v)) ptLevel = v; }catch(e){}
+function ptCycle(){ const pd = dashboardData.partner; return currentPartnerCycle || partnerDefaultCycle(pd.cycles); }
+function ptFiltered(c){   // partner rows after the type / ZM / RM filters and the search box
+  const q = partnerSearch.trim().toLowerCase();
+  return partnerRows(c).filter(ptPassHier).filter(r => (!partnerTypes.length || partnerTypes.includes(r.type))
+    && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q) || r.zm.toLowerCase().includes(q)));
+}
+function ptAgg(list){     // PPH counts only partners with a Budget HC
+  const xh = list.filter(r => r.hc > 0);
+  const hc = xh.reduce((s, r) => s + r.hc, 0), hh = xh.reduce((s, r) => s + r.h, 0);
+  const prev = xh.every(r => r.prevH !== null) && xh.length ? xh.reduce((s, r) => s + r.prevH, 0) : null;
+  return { n: list.length, hc, hc0: list.reduce((s, r) => s + r.hc0, 0), h: list.reduce((s, r) => s + r.h, 0),
+           pph: hc ? hh / hc : null, prevPph: hc && prev !== null ? prev / hc : null };
+}
+const ptFmt = v => v === null || v === undefined ? '—' : v.toFixed(2);
+function ptGroup(rows, key){
+  const m = new Map();
+  for(const r of rows){ const k = key(r) || PT_NONE; if(!m.has(k)) m.set(k, []); m.get(k).push(r); }
+  return m;
+}
+function ptLevelTable(level, rows, overall){
+  const items = level === 'Location' ? rows.map(r => ({ name: r.short, sub: r.rm || '—', ...ptAgg([r]) }))
+    : [...ptGroup(rows, level === 'ZM' ? ptZmOf : ptRmOf).entries()].map(([k, list]) =>
+        ({ name: k, sub: level === 'RM' ? [...new Set(list.map(ptZmOf))].join(', ') : '', ...ptAgg(list) }));
+  items.sort((a, b) => (b.pph ?? -1) - (a.pph ?? -1) || b.h - a.h);
+  const cls = v => v === null || overall === null ? '' : (v < overall ? 'bad' : 'good');
+  return `<table class="lead-table act-table"><thead><tr><th>${level}</th>${level !== 'Location' ? '<th>Partners</th>' : ''}<th>Budget HC</th><th>0D HC</th><th>Hostings</th><th>PPH</th><th>Prev PPH</th></tr></thead><tbody>
+    ${items.map(x => `<tr><td><div class="lead-name">${escHtml(x.name)}</div>${x.sub ? `<div class="lead-sub">${escHtml(x.sub)}</div>` : ''}</td>
+      ${level !== 'Location' ? `<td>${fmtNum(x.n)}</td>` : ''}<td>${fmtNum(x.hc)}</td><td>${fmtNum(x.hc0)}</td><td>${fmtNum(x.h)}</td>
+      <td class="${cls(x.pph)}">${ptFmt(x.pph)}</td><td>${ptFmt(x.prevPph)}</td></tr>`).join('')}</tbody></table>`;
+}
+function ptTopTable(list, overall){
+  const cls = v => v === null || overall === null ? '' : (v < overall ? 'bad' : 'good');
+  return `<table class="lead-table act-table"><thead><tr><th>Location</th><th>Budget HC</th><th>0D HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
+    ${list.map(r => `<tr><td><div class="lead-name">${escHtml(r.short)}</div><div class="lead-sub">${escHtml(r.rm || '—')} · ${escHtml(r.type)}</div></td>
+      <td>${fmtNum(r.hc)}</td><td>${fmtNum(r.hc0)}</td><td>${fmtNum(r.h)}</td><td class="${cls(r.pph)}">${ptFmt(r.pph)}</td></tr>`).join('')
+      || '<tr><td colspan="5" style="text-align:center">No partners with a Budget HC</td></tr>'}</tbody></table>`;
+}
+function renderPartnerTree(){
+  const pd = dashboardData && dashboardData.partner;
+  if(!pd || !pd.ready){ contentEl.innerHTML = ''; return; }
+  const c = ptCycle(), rows = ptFiltered(c), t = ptAgg(rows);
+  const cls = v => v === null || t.pph === null ? '' : (v < t.pph ? 'bad' : 'good');
+  const cells = a => `<div class="num">${fmtNum(a.n)}</div><div class="num">${fmtNum(a.hc)}</div><div class="num">${fmtNum(a.hc0)}</div>
+    <div class="num">${fmtNum(a.h)}</div><div class="num ${cls(a.pph)}">${ptFmt(a.pph)}</div><div class="num">${ptFmt(a.prevPph)}</div>`;
+  const byH = m => [...m.entries()].sort((a, b) => (b[1].reduce((s, r) => s + r.h, 0) - a[1].reduce((s, r) => s + r.h, 0)) || a[0].localeCompare(b[0]));
+  let html = `<div class="tree-panel pt-tree">
+    <div class="tree-header"><div>Name · ${escHtml(partnerCycleLabel(c, true))}</div><div class="num">Partners</div><div class="num">Budget HC</div>
+      <div class="num">0D HC</div><div class="num">Hostings</div><div class="num">PPH</div><div class="num">Prev PPH</div></div>`;
+  for(const [zm, zl] of byH(ptGroup(rows, ptZmOf))){
+    const zk = 'pt:' + zm, zo = expanded.zm.has(zk);
+    html += `<div class="tree-row depth-0" data-toggle="zm" data-key="${escAttr(zk)}"><div class="name-cell"><span class="caret">${zo ? '▼' : '▶'}</span>${escHtml(zm)}</div>${cells(ptAgg(zl))}</div>`;
+    if(!zo) continue;
+    for(const [rm, rl] of byH(ptGroup(zl, ptRmOf))){
+      const rk = zk + '||' + rm, ro = expanded.rm.has(rk);
+      html += `<div class="tree-row depth-1" data-toggle="rm" data-key="${escAttr(rk)}"><div class="name-cell"><span class="caret">${ro ? '▼' : '▶'}</span>${escHtml(rm)}</div>${cells(ptAgg(rl))}</div>`;
+      if(!ro) continue;
+      for(const r of [...rl].sort((a, b) => (b.pph ?? -1) - (a.pph ?? -1) || b.h - a.h)){
+        html += `<div class="tree-row depth-2"><div class="name-cell">${escHtml(r.short)} <span class="headcount-pill">${escHtml(r.type)}</span></div>${cells(ptAgg([r]))}</div>`;
+      }
+    }
+  }
+  contentEl.innerHTML = html + `</div>`;
+  contentEl.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', () => {
+    const level = el.dataset.toggle, key = el.dataset.key;
+    if(expanded[level].has(key)) expanded[level].delete(key); else expanded[level].add(key);
+    renderPartnerTree();
+  }));
+}
 function renderPartnerView(){
   if(ptAllRows().length){   // drop saved selections that no longer exist in the data
     const z = new Set(ptZmOptions()); partnerZms = partnerZms.filter(x => z.has(x));
@@ -2659,13 +2735,11 @@ function renderPartnerView(){
     panel.innerHTML = `<div class="app-empty">The Partners tab needs ${need.join(' and ')}.</div>`;
     return;
   }
-  const c = currentPartnerCycle || partnerDefaultCycle(pd.cycles);
+  const c = ptCycle();
   const all = partnerRows(c).filter(ptPassHier);
-  const q = partnerSearch.trim().toLowerCase();
-  const rows = all.filter(r => (!partnerTypes.length || partnerTypes.includes(r.type)) && (!q || r.name.toLowerCase().includes(q) || r.rm.toLowerCase().includes(q) || r.zm.toLowerCase().includes(q)));
+  const rows = ptFiltered(c);
   const withHc = rows.filter(r => r.hc > 0);
-  const tot = { hc: withHc.reduce((t, r) => t + r.hc, 0), h: rows.reduce((t, r) => t + r.h, 0), hHc: withHc.reduce((t, r) => t + r.h, 0) };
-  tot.pph = tot.hc ? tot.hHc / tot.hc : null;
+  const tot = ptAgg(rows);
   const fmt1 = v => v === null || v === undefined ? '—' : v.toFixed(2);
   const cls = v => v === null ? '' : (tot.pph !== null && v < tot.pph ? 'bad' : 'good');
   rows.sort((a, b) => (b.pph ?? -1) - (a.pph ?? -1) || b.h - a.h || a.short.localeCompare(b.short));
@@ -2674,18 +2748,20 @@ function renderPartnerView(){
   const daysTot = Math.round((ce - cs) / 864e5) + 1;
   const daysDone = isCur ? Math.max(0, Math.min(daysTot, Math.floor((today - cs) / 864e5))) : daysTot;
   const types = PARTNER_TYPES.filter(t => all.some(r => r.type === t) && (!partnerTypes.length || partnerTypes.includes(t)));
-  const byType = types.map(t => { const x = all.filter(r => r.type === t), xh = x.filter(r => r.hc > 0);
-    const hc = xh.reduce((s, r) => s + r.hc, 0), h = x.reduce((s, r) => s + r.h, 0), hh = xh.reduce((s, r) => s + r.h, 0);
-    return { t, n: x.length, hc, h, pph: hc ? hh / hc : null }; });
+  const byType = types.map(t => ({ t, ...ptAgg(rows.filter(r => r.type === t)) }));
   const overallAll = (() => { const xh = all.filter(r => r.hc > 0); const hc = xh.reduce((s, r) => s + r.hc, 0);
     return hc ? xh.reduce((s, r) => s + r.h, 0) / hc : null; })();
   const cards = [
     { label: 'Partners', value: fmtNum(rows.length), sub: `${fmtNum(withHc.length)} with a budget HC` },
     { label: 'Budget HC', value: fmtNum(tot.hc), sub: 'from the Budget HC sheet' },
+    { label: '0D HC', value: fmtNum(tot.hc0), sub: pd.hc0_loaded ? `L1s in the latest HC dump${tot.hc ? ` · ${Math.round(tot.hc0 / tot.hc * 100)}% of budget` : ''}` : 'upload the HC dump' },
     { label: 'Hostings', value: fmtNum(tot.h), sub: escHtml(partnerCycleLabel(c)) },
     { label: 'PPH (Hostings ÷ Budget HC)', value: fmt1(tot.pph), sub: isCur ? `${daysDone} of ${daysTot} days done` : 'full cycle' },
   ];
   const sel = `<input id="pt-search" type="search" placeholder="Search partner / RM / ZM" value="${escHtml(partnerSearch)}" style="padding:6px 10px;border:1px solid var(--hairline,#dde);border-radius:8px;min-width:200px">`;
+  const ranked = withHc.filter(r => r.pph !== null);
+  const top5 = [...ranked].sort((a, b) => b.pph - a.pph || b.hc - a.hc).slice(0, 5), t5 = new Set(top5);
+  const bottom5 = [...ranked].sort((a, b) => a.pph - b.pph || b.hc - a.hc).filter(r => !t5.has(r)).slice(0, 5);
   const ni = (pd.not_in_sheet || []).filter(ptPassHier).filter(e => !partnerTypes.length || partnerTypes.includes(partnerTypeOf(e.name)));
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
@@ -2693,32 +2769,45 @@ function renderPartnerView(){
       <span>${sel} <button type="button" class="hl-dl" id="pt-download">⬇ Download (${escHtml(partnerCycleLabel(c, true))})</button></span>
     </div>
     <div class="funnel-cards">${cards.map(k => `<div class="funnel-card"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`).join('')}</div>
-    <div class="funnel-col" style="margin-top:14px">
-      <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · ${escHtml(ptypeText())}${ptHierText() ? ' · ' + escHtml(ptHierText()) : ''}</span></div>
-      <table class="lead-table act-table"><thead><tr><th>Type</th><th>Partners</th><th>Budget HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
-      ${byType.map(x => `<tr><td>${escHtml(x.t)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.hc)}</td><td>${fmtNum(x.h)}</td><td class="${x.pph !== null && overallAll !== null && x.pph < overallAll ? 'bad' : 'good'}">${fmt1(x.pph)}</td></tr>`).join('')}
-      </tbody></table>
+    <div class="lead-grid">
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>By partner type</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · ${escHtml(ptypeText())}${ptHierText() ? ' · ' + escHtml(ptHierText()) : ''}</span></div>
+        <table class="lead-table act-table"><thead><tr><th>Type</th><th>Partners</th><th>Budget HC</th><th>0D HC</th><th>Hostings</th><th>PPH</th></tr></thead><tbody>
+        ${byType.map(x => `<tr><td>${escHtml(x.t)}</td><td>${fmtNum(x.n)}</td><td>${fmtNum(x.hc)}</td><td>${fmtNum(x.hc0)}</td><td>${fmtNum(x.h)}</td><td class="${x.pph !== null && tot.pph !== null && x.pph < tot.pph ? 'bad' : 'good'}">${fmt1(x.pph)}</td></tr>`).join('')}
+        </tbody></table>
+      </div>
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>PPH by ${ptLevel}</h2>
+          <span class="act-level">${['ZM', 'RM', 'Location'].map(l => `<button type="button" data-pt-level="${l}" class="${l === ptLevel ? 'active' : ''}">${l}</button>`).join('')}</span>
+          <span class="sub">${escHtml(partnerCycleLabel(c, true))} · sorted by PPH · red = below overall (${fmt1(tot.pph)})</span></div>
+        <div class="act-scroll">${ptLevelTable(ptLevel, rows, tot.pph)}</div>
+      </div>
     </div>
-    <div class="funnel-col" style="margin-top:14px">
-      <div class="funnel-header"><h2>Partner-wise hostings &amp; PPH</h2><span class="sub">sorted by PPH · red = below the overall PPH (${fmt1(tot.pph)})</span></div>
-      <div class="act-scroll"><table class="lead-table act-table" id="pt-table"><thead><tr>
-        <th style="width:34%">Partner</th><th>Type</th><th>ZM</th><th>RM</th><th>Budget HC</th><th>Hostings</th><th>PPH</th><th>Prev cycle PPH</th></tr></thead><tbody>
-      ${rows.map(r => `<tr><td><div class="lead-name">${escHtml(r.short)}</div>${r.merged.length ? `<div class="lead-sub">incl. ${escHtml(r.merged.map(partnerShort).join(', '))}</div>` : ''}</td>
-        <td>${escHtml(r.type)}</td><td>${escHtml(r.zm || '—')}</td><td>${escHtml(r.rm || '—')}</td><td>${r.hc ? fmtNum(r.hc) : '0'}</td><td>${fmtNum(r.h)}</td>
-        <td class="${cls(r.pph)}">${fmt1(r.pph)}</td><td>${fmt1(r.prevPph)}</td></tr>`).join('')}
-      <tr style="font-weight:700;background:var(--navy-soft,#eef2f7)"><td>Total</td><td></td><td></td><td></td><td>${fmtNum(tot.hc)}</td><td>${fmtNum(tot.h)}</td><td>${fmt1(tot.pph)}</td><td></td></tr>
-      </tbody></table></div>
+    <div class="lead-grid">
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>Top 5 locations by PPH</h2><span class="sub">${escHtml(partnerCycleLabel(c, true))} · partners with a Budget HC · for the filters above</span></div>
+        ${ptTopTable(top5, tot.pph)}
+      </div>
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>Bottom 5 locations by PPH</h2><span class="sub">ties broken by Budget HC (bigger first)</span></div>
+        ${ptTopTable(bottom5, tot.pph)}
+      </div>
     </div>
     ${ni.length ? `<details style="margin-top:12px"><summary class="app-note" style="cursor:pointer">${ni.length} partner offices have sales but aren't in the Budget HC sheet (not counted above)</summary>
       <table class="lead-table act-table"><thead><tr><th>Partner office</th><th>ZM</th><th>RM</th><th>Hostings (${escHtml(partnerCycleLabel(c, true))})</th></tr></thead><tbody>
       ${ni.map(e => `<tr><td>${escHtml(e.name)}</td><td>${escHtml(e.zm || '—')}</td><td>${escHtml(e.rm || '—')}</td><td>${fmtNum(e.h[c] || 0)}</td></tr>`).join('')}</tbody></table></details>` : ''}
-    <p class="app-note"><b>Hostings</b> = valid sales (approved receipt, sale not cancelled, one per receipt, any vertical) whose <b>Claimed Location</b> is the partner, entered between the 26th of the previous month and the 25th. <b>PPH</b> = Hostings ÷ Budget HC. Partners with Budget HC 0 show "—" and are left out of the total PPH. A numbered office not in the sheet (e.g. "-2") is added to its parent office.</p>`;
+    <p class="app-note"><b>Hostings</b> = valid sales (approved receipt, sale not cancelled, one per receipt, any vertical) whose <b>Claimed Location</b> is the partner, entered between the 26th of the previous month and the 25th. <b>PPH</b> = Hostings ÷ Budget HC. Partners with Budget HC 0 show "—" and are left out of the total PPH. <b>0D HC</b> = L1s posted at the partner today, as per the latest uploaded HC dump. The ZM → RM → partner view is at the bottom of the page. A numbered office not in the sheet (e.g. "-2") is added to its parent office.</p>`;
+  panel.querySelectorAll('[data-pt-level]').forEach(b => b.addEventListener('click', () => {
+    ptLevel = b.dataset.ptLevel; try{ localStorage.setItem('pt_level', ptLevel); }catch(e){}
+    renderPartnerView();
+  }));
+  renderPartnerTree();
   const si = panel.querySelector('#pt-search');
   si.addEventListener('input', e => { partnerSearch = e.target.value; const pos = e.target.selectionStart; renderPartnerView();
     const n = document.getElementById('pt-search'); n.focus(); try{ n.setSelectionRange(pos, pos); }catch(x){} });
   panel.querySelector('#pt-download').addEventListener('click', () => {
-    const head = ['Partner', 'Type', 'ZM', 'RM', 'Budget HC', 'Hostings', 'PPH', 'Prev cycle PPH', 'Includes'];
-    const csv = [head].concat(rows.map(r => [r.name, r.type, r.zm, r.rm, r.hc, r.h, r.pph === null ? '' : r.pph.toFixed(2), r.prevPph === null ? '' : r.prevPph.toFixed(2), r.merged.join(' | ')]))
+    const head = ['Partner', 'Type', 'ZM', 'RM', 'Budget HC', '0D HC', 'Hostings', 'PPH', 'Prev cycle PPH', 'Includes'];
+    const csv = [head].concat(rows.map(r => [r.name, r.type, r.zm, r.rm, r.hc, r.hc0, r.h, r.pph === null ? '' : r.pph.toFixed(2), r.prevPph === null ? '' : r.prevPph.toFixed(2), r.merged.join(' | ')]))
       .map(a => a.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `partner_pph_${c}.csv`; a.click();
