@@ -714,8 +714,19 @@ def _partner_payload():
             row["h"][c] = row["h"].get(c, 0) + n
         if not row["rm"]:
             row["rm"] = (info.get(loc) or {}).get("rm", "")
+    # 0D HC = L1s posted at the partner today, per the latest uploaded HC
+    l1_cnt = Counter(_loc_key(h.get("loc")) for h in (_state["hierarchy_map"] or {}).values() if h.get("loc"))
+    for k, n in l1_cnt.items():
+        tgt = k if k in rows or k in extra else None
+        if tgt is None:
+            parent = re.sub(r"-\d+(?=\s|,|$)", "", k, count=1)
+            tgt = parent if parent != k and parent in rows else None
+        if tgt is not None:
+            r = rows.get(tgt) or extra.get(tgt)
+            r["hc0"] = r.get("hc0", 0) + n
     loc_h = _loc_hierarchy()
     for k, r in list(rows.items()) + list(extra.items()):
+        r.setdefault("hc0", 0)
         if k in loc_h:                       # RM / ZM of the L1s posted at this partner
             r["rm"], r["zm"] = loc_h[k][0], loc_h[k][1] or rm_zm.get(_name_key(loc_h[k][0]), "")
         else:                                # else RM from the sales dump, ZM via the HC
@@ -724,7 +735,8 @@ def _partner_payload():
     return {"ready": True, "cycles": cycles, "rows": list(rows.values()),
             "not_in_sheet": sorted(extra.values(), key=lambda e: e["name"]),
             "sales_from": sales.get("first_sale_date"), "sales_to": sales.get("as_of"),
-            "budget_file": budget.get("file"), "budget_uploaded_at": _state["budget_uploaded_at"]}
+            "budget_file": budget.get("file"), "budget_uploaded_at": _state["budget_uploaded_at"],
+            "hc0_loaded": bool(l1_cnt), "hc0_as_of": _state["hierarchy_uploaded_at"]}
 
 
 @app.route("/api/hierarchy-status")
