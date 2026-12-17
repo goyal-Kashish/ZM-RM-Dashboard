@@ -2868,13 +2868,13 @@ function hireAgg(list){
     if(r.joined){ a.j++; if(r.doj === mon) a.jMon++; else if(r.doj && r.doj > mon) a.jLater++; else a.jEarly++; }
     if(r.idc){ a.id++; if(r.joined) a.idJ++; if(r.idc <= hireAdd(mon, 4)) a.idFri++; }
   }
-  a.jp = pctNum(a.j, a.n); a.ip = pctNum(a.id, a.j);
+  a.jp = pctNum(a.j, a.n); a.ip = pctNum(a.id, a.n);
   return a;
 }
 function hireGroup(list, key){ const m = new Map(); for(const r of list){ const k = key(r) || '(not mapped)'; if(!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; }
 function hireTable(first, items, t, withSub){
   const c = (v, ref) => v === null || ref === null ? '' : (v < ref ? 'bad' : 'good');
-  return `<table class="lead-table act-table"><thead><tr><th>${first}</th><th>Nominated</th><th>Joined</th><th>Join %</th><th>IDs created</th><th>ID %<br>(of joined)</th></tr></thead><tbody>
+  return `<table class="lead-table act-table"><thead><tr><th>${first}</th><th>Nominated</th><th>Joined</th><th>Join %</th><th>IDs created</th><th>ID %<br>(of nominated)</th></tr></thead><tbody>
     ${items.map(x => `<tr><td><div class="lead-name">${escHtml(x.name)}</div>${withSub && x.sub ? `<div class="lead-sub">${escHtml(x.sub)}</div>` : ''}</td>
       <td>${fmtNum(x.n)}</td><td>${fmtNum(x.j)}</td><td class="${c(x.jp, t.jp)}">${fmtP(x.jp)}</td><td>${fmtNum(x.id)}</td><td class="${c(x.ip, t.ip)}">${fmtP(x.ip)}</td></tr>`).join('')
       || '<tr><td colspan="6" style="text-align:center">No nominations</td></tr>'}</tbody></table>`;
@@ -2894,8 +2894,8 @@ function renderHireView(){
     { label: 'Nominations', value: fmtNum(t.n), sub: w === 'all' ? `${escHtml(hireFmt(hireWeeks()[0] || h.from))} onwards` : `given ${escHtml(hireFmt(w))} – ${escHtml(hireFmt(hireAdd(w, 6)))} (Sat 12 pm)` },
     { label: mon ? `Joined training · Mon ${hireFmt(mon)}` : 'Joined training', value: fmtNum(mon ? t.jMon : t.j),
       sub: batchIn ? `${fmtP(pctNum(mon ? t.jMon : t.j, t.n))} of nominations${t.jLater ? ` · +${fmtNum(t.jLater)} in a later batch` : ''}${t.jEarly ? ` · +${fmtNum(t.jEarly)} in an earlier batch` : ''}` : `<b style="color:var(--bad,#c0392b)">joining report for ${escHtml(hireFmt(mon))} not uploaded yet</b>` },
-    { label: 'IDs created (till date)', value: fmtNum(t.id), sub: `${fmtP(t.ip)} of joined` },
-    { label: mon ? `IDs by Fri ${hireFmt(hireAdd(mon, 4))}` : 'IDs by Friday of training week', value: fmtNum(t.idFri), sub: `${fmtP(pctNum(t.idFri, t.j))} of joined · created by the Friday of the training week` },
+    { label: 'IDs created (till date)', value: fmtNum(t.id), sub: `${fmtP(t.ip)} of nominations` },
+    { label: mon ? `IDs by Fri ${hireFmt(hireAdd(mon, 4))}` : 'IDs by Friday of training week', value: fmtNum(t.idFri), sub: `${fmtP(pctNum(t.idFri, t.n))} of nominations · created by the Friday of the training week` },
   ];
   const weeks = hireWeeks().map(k => ({ name: hireWeekLabel(k), sub: `training ${hireFmt(hireAdd(k, 8))}`,
     ...hireAgg(hireRows().filter(r => hireWeekOf(r.cd) === k && (!hireCats.length || hireCats.includes(r.cat)))) })).reverse();
@@ -2927,7 +2927,7 @@ function renderHireView(){
         <span class="sub">${escHtml(hireWeekLabel(w))} · sorted by nominations · red = below overall</span></div>
       <div class="act-scroll">${hireTable(lvl, lvlRows, t, lvl !== 'ZM')}</div>
     </div>
-    <p class="app-note"><b>Nominations</b> = candidates in the nominations sheet for TC (Top Cities channel), EM (Emerging Markets channel) and Tele, by the week of their call date (Sunday to Saturday). <b>Joined</b> = marked Joined (or Already Completed Training) in a joining report, or has an employee ID; the card shows those who joined on the Monday right after the nomination week, and the rest joined a later batch. <b>IDs created</b> = an employee ID appears in the ID creation sheet; <b>ID %</b> = IDs created ÷ joined. People are matched across the three files on mobile number (offer ID when the number is missing or rounded). ZM / RM come from the HC dump by the nominated location, else from the joining report. The ZM → RM → location view is at the bottom of the page.</p>`;
+    <p class="app-note"><b>Nominations</b> = candidates in the nominations sheet for TC (Top Cities channel), EM (Emerging Markets channel) and Tele, by the week of their call date (Sunday to Saturday). <b>Joined</b> = marked Joined (or Already Completed Training) in a joining report, or has an employee ID; the card shows those who joined on the Monday right after the nomination week, and the rest joined a later batch. <b>IDs created</b> = an employee ID appears in the ID creation sheet; <b>ID %</b> = IDs created ÷ nominations. People are matched across the three files on mobile number (offer ID when the number is missing or rounded). ZM / RM come from the HC dump by the nominated location, else from the joining report. The ZM → RM → location view is at the bottom of the page.</p>`;
   panel.querySelectorAll('[data-hire-cat]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.hireCat;
     if(k === 'All') hireCats = []; else hireCats = hireCats.includes(k) ? hireCats.filter(x => x !== k) : hireCats.concat(k);
@@ -2959,7 +2959,7 @@ function renderHireTree(){
   const bySize = m => [...m.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   let html = `<div class="tree-panel hr-tree">
     <div class="tree-header"><div>Name · ${escHtml(hireWeekLabel(currentHireWeek))}</div><div class="num">Nominated</div><div class="num">Joined</div>
-      <div class="num">Join %</div><div class="num">Joined later batch</div><div class="num">IDs created</div><div class="num">ID % (of joined)</div><div class="num">IDs by Fri</div></div>`;
+      <div class="num">Join %</div><div class="num">Joined later batch</div><div class="num">IDs created</div><div class="num">ID % (of nominated)</div><div class="num">IDs by Fri</div></div>`;
   for(const [zm, zl] of bySize(hireGroup(rows, r => r.zm))){
     const zk = 'hr:' + zm, zo = expanded.zm.has(zk);
     html += `<div class="tree-row depth-0" data-toggle="zm" data-key="${escAttr(zk)}"><div class="name-cell"><span class="caret">${zo ? '▼' : '▶'}</span>${escHtml(zm)}</div>${cells(hireAgg(zl))}</div>`;
