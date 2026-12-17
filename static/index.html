@@ -2844,6 +2844,11 @@ function hireD(iso){ const [y, m, d] = iso.split('-').map(Number); return new Da
 function hireIso(dt){ return dt.toISOString().slice(0, 10); }
 function hireWeekOf(iso){ const d = hireD(iso); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return hireIso(d); }   // Sunday
 function hireAdd(iso, n){ const d = hireD(iso); d.setUTCDate(d.getUTCDate() + n); return hireIso(d); }
+function hireWk(r){   // nomination week of a row: a Saturday nomination stays in its week only if the
+  // person joined training on the Monday right after; otherwise it rolls to next week
+  if(hireD(r.cd).getUTCDay() === 6 && !(r.joined && r.doj === hireAdd(r.cd, 2))) return hireAdd(r.cd, 1);
+  return hireWeekOf(r.cd);
+}
 function hireFmt(iso, withMonth = true){ const d = hireD(iso); return d.getUTCDate() + (withMonth ? ' ' + d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' }) : ''); }
 function hireWeekLabel(w){
   if(w === 'all') return 'All weeks';
@@ -2851,7 +2856,7 @@ function hireWeekLabel(w){
   return `Wk ${hireFmt(w, !sameM)}–${hireFmt(e)}`;
 }
 function hireRows(){ const h = dashboardData && dashboardData.hiring; return h && h.rows ? h.rows : []; }
-function hireWeeks(){ return [...new Set(hireRows().map(r => hireWeekOf(r.cd)))].sort().slice(-8); }
+function hireWeeks(){ return [...new Set(hireRows().map(r => hireWk(r)))].sort().slice(-8); }
 function hireDefaultWeek(keys){   // latest week whose training Monday has come
   const today = hireIso(istToday());
   const done = keys.filter(w => hireAdd(w, 8) <= today);
@@ -2859,12 +2864,12 @@ function hireDefaultWeek(keys){   // latest week whose training Monday has come
 }
 function hireFiltered(){
   const w = currentHireWeek;
-  return hireRows().filter(r => (!hireCats.length || hireCats.includes(r.cat)) && (w === 'all' || !w || hireWeekOf(r.cd) === w));
+  return hireRows().filter(r => (!hireCats.length || hireCats.includes(r.cat)) && (w === 'all' || !w || hireWk(r) === w));
 }
 function hireAgg(list){
   const a = { n: list.length, j: 0, jMon: 0, jLater: 0, jEarly: 0, id: 0, idJ: 0, idFri: 0 };
   for(const r of list){
-    const mon = hireAdd(hireWeekOf(r.cd), 8);
+    const mon = hireAdd(hireWk(r), 8);
     if(r.joined){ a.j++; if(r.doj === mon) a.jMon++; else if(r.doj && r.doj > mon) a.jLater++; else a.jEarly++; }
     if(r.idc){ a.id++; if(r.joined) a.idJ++; if(r.idc <= hireAdd(mon, 4)) a.idFri++; }
   }
@@ -2898,7 +2903,7 @@ function renderHireView(){
     { label: mon ? `IDs by Fri ${hireFmt(hireAdd(mon, 4))}` : 'IDs by Friday of training week', value: fmtNum(t.idFri), sub: `${fmtP(pctNum(t.idFri, t.n))} of nominations · created by the Friday of the training week` },
   ];
   const weeks = hireWeeks().map(k => ({ name: hireWeekLabel(k), sub: `training ${hireFmt(hireAdd(k, 8))}`,
-    ...hireAgg(hireRows().filter(r => hireWeekOf(r.cd) === k && (!hireCats.length || hireCats.includes(r.cat)))) })).reverse();
+    ...hireAgg(hireRows().filter(r => hireWk(r) === k && (!hireCats.length || hireCats.includes(r.cat)))) })).reverse();
   const byCat = HIRE_CATS.filter(k => !hireCats.length || hireCats.includes(k)).map(k => ({ name: k, sub: '', ...hireAgg(rows.filter(r => r.cat === k)) }));
   const lvl = hireLevel;
   const groups = lvl === 'Location' ? hireGroup(rows, r => r.loc) : hireGroup(rows, r => lvl === 'ZM' ? r.zm : r.rm);
@@ -2927,7 +2932,7 @@ function renderHireView(){
         <span class="sub">${escHtml(hireWeekLabel(w))} · sorted by nominations · red = below overall</span></div>
       <div class="act-scroll">${hireTable(lvl, lvlRows, t, lvl !== 'ZM')}</div>
     </div>
-    <p class="app-note"><b>Nominations</b> = candidates in the nominations sheet for TC (Top Cities channel), EM (Emerging Markets channel) and Tele, by the week of their call date (Sunday to Saturday). <b>Joined</b> = marked Joined (or Already Completed Training) in a joining report, or has an employee ID; the card shows those who joined on the Monday right after the nomination week, and the rest joined a later batch. <b>IDs created</b> = an employee ID appears in the ID creation sheet; <b>ID %</b> = IDs created ÷ nominations. People are matched across the three files on mobile number (offer ID when the number is missing or rounded). ZM / RM come from the HC dump by the nominated location, else from the joining report. The ZM → RM → location view is at the bottom of the page.</p>`;
+    <p class="app-note"><b>Nominations</b> = candidates in the nominations sheet for TC (Top Cities channel), EM (Emerging Markets channel) and Tele, by the week of their call date (Sunday to Saturday); a Saturday nomination counts in that week only if the person joined training on the Monday right after, otherwise it moves to the next week. <b>Joined</b> = marked Joined (or Already Completed Training) in a joining report, or has an employee ID; the card shows those who joined on the Monday right after the nomination week, and the rest joined a later batch. <b>IDs created</b> = an employee ID appears in the ID creation sheet; <b>ID %</b> = IDs created ÷ nominations. People are matched across the three files on mobile number (offer ID when the number is missing or rounded). ZM / RM come from the HC dump by the nominated location, else from the joining report. The ZM → RM → location view is at the bottom of the page.</p>`;
   panel.querySelectorAll('[data-hire-cat]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.hireCat;
     if(k === 'All') hireCats = []; else hireCats = hireCats.includes(k) ? hireCats.filter(x => x !== k) : hireCats.concat(k);
@@ -2941,7 +2946,7 @@ function renderHireView(){
   }));
   panel.querySelector('#hire-download').addEventListener('click', () => {
     const head = ['Nomination week', 'Call date', 'Vertical', 'ZM', 'RM', 'Location', 'Candidate', 'Offer ID', 'Joining status', 'Joined on', 'Employee ID', 'ID created on'];
-    const csv = [head].concat(rows.map(r => [hireWeekLabel(hireWeekOf(r.cd)), r.cd, r.cat, r.zm, r.rm, r.loc, r.name, r.oid, r.jst || 'Not in joining report', r.doj || '', r.eid, r.idc || '']))
+    const csv = [head].concat(rows.map(r => [hireWeekLabel(hireWk(r)), r.cd, r.cat, r.zm, r.rm, r.loc, r.name, r.oid, r.jst || 'Not in joining report', r.doj || '', r.eid, r.idc || '']))
       .map(a => a.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `hiring_${w}.csv`; a.click();
