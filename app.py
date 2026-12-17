@@ -39,7 +39,7 @@ DASHBOARD_USERNAME = os.environ.get("DASHBOARD_USERNAME", "")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 DASHBOARD_USERS_RAW = os.environ.get("DASHBOARD_USERS", "")
 _PUSH_ONLY_PATHS = {"/api/push-data", "/api/push-location-sales",
-                    "/api/push-appinstall", "/api/push-perf", "/api/push-hl", "/api/push-sales"}   # each checks X-Push-Token itself
+                    "/api/push-appinstall", "/api/push-perf", "/api/push-hl", "/api/push-sales", "/api/push-hiring"}   # each checks X-Push-Token itself
 # push_local.py may also call these with X-Push-Token instead of a login, so
 # one daily run can restore everything (HC sheet, sales dump, status check).
 _TOKEN_OR_LOGIN_PATHS = {"/api/upload-hierarchy", "/api/upload-sales", "/api/upload-sales-status",
@@ -146,6 +146,7 @@ APPINSTALL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "appinstall_cach
 PERF_CACHE_FILE = os.path.join(os.path.dirname(__file__), "perf_cache.json")
 HL_CACHE_FILE = os.path.join(os.path.dirname(__file__), "hl_cache.json")
 BUDGET_CACHE_FILE = os.path.join(os.path.dirname(__file__), "budget_cache.json")
+HIRING_CACHE_FILE = os.path.join(os.path.dirname(__file__), "hiring_cache.json")
 VISIT_LOG_MAX_ENTRIES = 2000  # keep the file from growing unbounded over time
 
 _lock = Lock()
@@ -170,6 +171,8 @@ _state = {
     "hl_uploaded_at": 0,
     "budget": None,              # partner Budget HC sheet: {"rows": [[location, hc], ...], "file": name}
     "budget_uploaded_at": 0,
+    "hiring": None,              # hiring funnel rows from push_local (nominations matched to joining + IDs)
+    "hiring_uploaded_at": 0,
     "_prepared": None,        # cached sales/app overlay on top of the Redash rows
 }
 
@@ -355,7 +358,8 @@ def _load_disk_state():
         except Exception:
             pass
     for key, path in (("sales", SALES_CACHE_FILE), ("appinstall", APPINSTALL_CACHE_FILE),
-                      ("perf", PERF_CACHE_FILE), ("hl", HL_CACHE_FILE), ("budget", BUDGET_CACHE_FILE)):
+                      ("perf", PERF_CACHE_FILE), ("hl", HL_CACHE_FILE), ("budget", BUDGET_CACHE_FILE),
+                      ("hiring", HIRING_CACHE_FILE)):
         if os.path.exists(path):
             try:
                 with open(path, "r") as f:
@@ -439,7 +443,7 @@ def _append_visit(entry):
 
 _restore_from_backup([REDASH_CACHE_FILE, LOCATION_SALES_CACHE_FILE, HIERARCHY_CACHE_FILE,
                       SALES_CACHE_FILE, APPINSTALL_CACHE_FILE, PERF_CACHE_FILE, HL_CACHE_FILE,
-                      BUDGET_CACHE_FILE, VISIT_LOG_CACHE_FILE, LOGIN_EPOCH_FILE])
+                      BUDGET_CACHE_FILE, HIRING_CACHE_FILE, VISIT_LOG_CACHE_FILE, LOGIN_EPOCH_FILE])
 _load_disk_state()
 _data_version["loaded"] = _read_data_version()
 
@@ -826,6 +830,60 @@ def upload_sales_status():
     return jsonify(_sales_job)
 
 
+@app.route("/api/push-hiring", methods=["POST"])
+def push_hiring():
+    """Hiring funnel rows, already matched on the laptop (push_local.py)."""
+    if not PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "Server has no PUSH_TOKEN configured"}), 500
+    if request.headers.get("X-Push-Token", "") != PUSH_TOKEN:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    parsed = (request.get_json(force=True, silent=True) or {}).get("parsed")
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("rows"), list):
+        return jsonify({"ok": False, "error": "Expected JSON body like {\"parsed\": {\"rows\": [...]}}"}), 400
+    with _lock:
+        _state["hiring"] = parsed
+        _state["hiring_uploaded_at"] = time.time()
+        _invalidate()
+        _save_json(HIRING_CACHE_FILE, parsed, _state["hiring_uploaded_at"])
+    return jsonify({"ok": True, "rows": len(parsed["rows"]), "stats": parsed.get("stats", {})})
+
+
+def _hiring_payload():
+    """Hiring tab: one row per nomination with ZM / RM from the HC (by the
+    nominated location), else from the joining report."""
+    h = _state["hiring"]
+    if not h:
+        return None
+    loc_h = _loc_hierarchy()
+    rm_zm = _rm_to_zm()
+    rows = []
+    for r in h.get("rows") or []:
+        k = _loc_key(r.get("loc"))
+        rm, zm = loc_h.get(k, ("", ""))
+        if not rm:
+            parent = re.sub(r"-\d+(?=\s|,|$)", "", k, count=1)
+            rm, zm = loc_h.get(parent, ("", ""))
+        if not rm and r.get("j_rm"):
+            rm = r["j_rm"]
+            zm = r.get("j_zm") or rm_zm.get(_name_key(rm), "")
+        if rm and not zm:
+            zm = rm_zm.get(_name_key(rm), "")
+        if str(rm).strip().upper() in ("#N/A", "N/A", "NA", "-"):
+            rm = ""
+        if re.match(r"^direct[\s\-\u2013]+", str(rm), flags=re.I):      # no RM: reports straight to the ZM
+            rm = "Direct \u2013 " + (zm or re.sub(r"^direct[\s\-\u2013]+", "", rm, flags=re.I))
+        if not rm and "freelancer" in k:        # freelancer pools have no RM in the HC
+            rm = zm = "Tele Freelancer"
+        loc = re.sub(r"^NSD Channel Sales\s*\([^)]*\)\s*", "", str(r.get("loc") or ""), flags=re.I).strip() or r.get("loc") or ""
+        rows.append({"cat": r.get("cat"), "cd": r.get("call_date"), "zm": zm or "", "rm": rm or "", "loc": loc,
+                     "name": r.get("name", ""), "oid": r.get("oid", ""), "joined": bool(r.get("joined")),
+                     "doj": r.get("j_doj"), "jst": r.get("j_status", ""), "idc": r.get("id_created"),
+                     "eid": r.get("emp_id", "")})
+    st = h.get("stats") or {}
+    return {"rows": rows, "from": h.get("from"), "to": h.get("to"), "ids_to": h.get("ids_to"),
+            "batches": st.get("join_batches", []), "uploaded_at": _state["hiring_uploaded_at"]}
+
+
 @app.route("/api/push-sales", methods=["POST"])
 def push_sales():
     """Sales dump already parsed on the laptop (push_local.py) -- the server
@@ -1086,6 +1144,8 @@ def api_status():
                       "rows": _state["hierarchy_row_count"]},
         "budget": {"loaded": _state["budget"] is not None, "at": _state["budget_uploaded_at"] or None,
                    "rows": len((_state["budget"] or {}).get("rows") or [])},
+        "hiring": {"loaded": _state["hiring"] is not None, "at": _state["hiring_uploaded_at"] or None,
+                   "rows": len((_state["hiring"] or {}).get("rows") or [])},
         "sales": {"loaded": _state["sales"] is not None, "at": _state["sales_uploaded_at"] or None,
                   "as_of": sales.get("as_of")},
     })
@@ -1315,6 +1375,7 @@ def api_dashboard_data():
             "sales_to": (_state["sales"] or {}).get("as_of")}
         payload["hl_emp"] = _hl_bucket_agg(hl)
         payload["partner"] = _partner_payload()
+        payload["hiring"] = _hiring_payload()
         payload["extras_report"] = computed.get("extras_report", {})
         payload["available_verticals"] = get_available_verticals(_state["redash_rows"])
         return gzip_json_response(payload)
