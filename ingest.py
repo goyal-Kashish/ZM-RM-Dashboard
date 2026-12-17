@@ -771,3 +771,220 @@ def overlay_perf_on_rows(rows, perf, sales):
                 for k in ("combined_total", "combined_l2_met", "combined_converted", "combined_converted_met"):
                     put(k + suf, a[k + suf])
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Hiring funnel: weekly nominations -> joined training on Monday -> ID created
+# Three kinds of files (told apart by their header row, not by file name):
+#   * nominations  : ATS export (.xls that is really an HTML table) with
+#                    "Job Offer ID", "Call Date", "Vertical", "Mobile", "Location"
+#   * joining report (one per training batch, .xlsx): sheet with "Offer ID",
+#                    "Mobile", "DOJ", "status", "AM/BM", "RM", "ZM"
+#   * ID creation  : employee export (.xls HTML) with "Employee ID",
+#                    "Creation Date", "Mobile No", "JobOffer ID"
+# Matched on the executive's mobile number (last 10 digits); the offer ID is
+# used as a fallback because some joining reports carry rounded numbers
+# like 9030000000.
+# ---------------------------------------------------------------------------
+from html.parser import HTMLParser as _HTMLParser
+
+
+class _TableParser(_HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows, self._row, self._cell = [], None, None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _sheets_from_bytes(data):
+    """Return a list of tables (list of rows) from an .xlsx or an HTML '.xls'."""
+    head = data[:2048].lstrip().lower()
+    if head.startswith(b"<") or b"<table" in head:
+        p = _TableParser()
+        p.feed(data.decode("utf-8", errors="ignore"))
+        return [p.rows]
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    return [[list(r) for r in ws.iter_rows(values_only=True)] for ws in wb.worksheets]
+
+
+def _hdr_idx(row):
+    return {str(c).strip().lower(): i for i, c in enumerate(row) if c is not None and str(c).strip()}
+
+
+def _mobile(v):
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        v = int(v)
+    d = re.sub(r"\D", "", str(v))
+    return d[-10:] if len(d) >= 10 else ""
+
+
+def _offer(v):
+    if v is None or str(v).strip() == "":
+        return ""
+    try:
+        return str(int(float(str(v).strip())))
+    except ValueError:
+        return str(v).strip()
+
+
+def _hdate(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, datetime.datetime):
+        return v.date().isoformat()
+    if isinstance(v, datetime.date):
+        return v.isoformat()
+    s = str(v).strip()
+    for fmt in ("%d-%b-%y", "%d-%b-%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y"):
+        try:
+            return datetime.datetime.strptime(s, fmt).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def hiring_vertical(v):
+    v = str(v or "")
+    if "top cities - channel" in v.lower():
+        return "TC"
+    if "emerging markets - channel" in v.lower():
+        return "EM"
+    if re.match(r"^nsd tele", v, flags=re.I):
+        return "Tele"
+    return None
+
+
+def _strip_direct(v):
+    return re.sub(r"^direct-\s*", "", str(v or "").strip(), flags=re.I)
+
+
+def parse_hiring_files(files):
+    """files: list of (name, bytes). Returns the matched records the dashboard
+    needs -- no mobile numbers or e-mails leave the laptop."""
+    noms, joins, ids, unknown = {}, [], {}, []
+    for name, data in files:
+        kinds = []
+        for table in _sheets_from_bytes(data):
+            hrow = None
+            for i, row in enumerate(table[:15]):
+                h = _hdr_idx(row)
+                if "job offer id" in h and "call date" in h:
+                    hrow, kind = i, "nom"
+                elif "employee id" in h and "creation date" in h:
+                    hrow, kind = i, "id"
+                elif "offer id" in h and "doj" in h and "status" in h:
+                    hrow, kind = i, "join"
+                if hrow is not None:
+                    break
+            if hrow is None:
+                continue
+            h = _hdr_idx(table[hrow])
+            g = lambda r, k: r[h[k]] if k in h and h[k] < len(r) else None
+            kinds.append(kind)
+            for r in table[hrow + 1:]:
+                if not r or all(c in (None, "") for c in r):
+                    continue
+                if kind == "nom":
+                    oid = _offer(g(r, "job offer id"))
+                    cd = _hdate(g(r, "call date"))
+                    if not oid or not cd:
+                        continue
+                    noms[oid] = {"oid": oid, "m": _mobile(g(r, "mobile")), "name": str(g(r, "name of the candidate") or "").strip(),
+                                 "vertical": str(g(r, "vertical") or "").strip(), "call_date": cd,
+                                 "loc": str(g(r, "location") or "").strip(),
+                                 "hm": re.sub(r"\s*-\s*\d+\s*$", "", str(g(r, "hiring manager") or "").strip()),
+                                 "status_hr": str(g(r, "status (hr)") or "").strip()}
+                elif kind == "join":
+                    doj = _hdate(g(r, "doj"))
+                    if not doj:
+                        continue
+                    joins.append({"oid": _offer(g(r, "offer id")), "m": _mobile(g(r, "mobile")), "doj": doj,
+                                  "status": str(g(r, "status") or "").strip(), "vertical": str(g(r, "vertical") or "").strip(),
+                                  "bm": str(g(r, "am/bm") or "").strip(), "rm": _strip_direct(g(r, "rm")),
+                                  "zm": _strip_direct(g(r, "zm")), "loc": str(g(r, "location") or "").strip()})
+                else:
+                    eid = _offer(g(r, "employee id"))
+                    cr = _hdate(g(r, "creation date"))
+                    if not eid or not cr:
+                        continue
+                    ids[eid] = {"eid": eid, "oid": _offer(g(r, "jobOffer id".lower())), "m": _mobile(g(r, "mobile no")),
+                                "created": cr, "doj": _hdate(g(r, "joining date"))}
+        if not kinds:
+            unknown.append(name)
+
+    def bad_mobile(m):        # rounded numbers like 9030000000 can't be trusted
+        return not m or m.endswith("0000")
+
+    j_by_oid, j_by_m = {}, {}
+    for j in sorted(joins, key=lambda x: x["doj"]):          # earliest training batch first
+        is_in = j["status"].lower() in ("joined", "already completed training")
+        for key, idx in ((j["oid"], j_by_oid), (j["m"] if not bad_mobile(j["m"]) else "", j_by_m)):
+            if not key:
+                continue
+            cur = idx.get(key)
+            if cur is None or (is_in and cur["status"].lower() not in ("joined", "already completed training")):
+                idx[key] = j
+    i_by_oid, i_by_m = {}, {}
+    for e in sorted(ids.values(), key=lambda x: x["created"]):
+        if e["oid"]:
+            i_by_oid.setdefault(e["oid"], e)
+        if not bad_mobile(e["m"]):
+            i_by_m.setdefault(e["m"], e)
+
+    out, stats = [], {"nominations": 0, "match_join_mobile": 0, "match_join_offer": 0,
+                      "match_id_mobile": 0, "match_id_offer": 0}
+    for n in noms.values():
+        cat = hiring_vertical(n["vertical"])
+        if cat is None:
+            continue
+        stats["nominations"] += 1
+        j = j_by_m.get(n["m"]) if not bad_mobile(n["m"]) else None
+        if j:
+            stats["match_join_mobile"] += 1
+        else:
+            j = j_by_oid.get(n["oid"])
+            if j:
+                stats["match_join_offer"] += 1
+        e = i_by_m.get(n["m"]) if not bad_mobile(n["m"]) else None
+        if e:
+            stats["match_id_mobile"] += 1
+        else:
+            e = i_by_oid.get(n["oid"])
+            if e:
+                stats["match_id_offer"] += 1
+        joined = bool(j) and j["status"].lower() in ("joined", "already completed training")
+        if e and not joined:          # an employee ID means the person did join
+            joined = True
+        out.append({"oid": n["oid"], "name": n["name"], "cat": cat, "vertical": n["vertical"],
+                    "call_date": n["call_date"], "loc": n["loc"], "hm": n["hm"],
+                    "j_status": j["status"] if j else ("ID created" if e else ""),
+                    "j_doj": (j["doj"] if j and j["status"].lower() in ("joined", "already completed training") else None)
+                             or (e["doj"] if e else None) or (j["doj"] if j else None),
+                    "joined": joined,
+                    "j_rm": j["rm"] if j else "", "j_zm": j["zm"] if j else "", "j_bm": j["bm"] if j else "",
+                    "id_created": e["created"] if e else None, "emp_id": e["eid"] if e else ""})
+    stats.update({"joining_rows": len(joins), "id_rows": len(ids),
+                  "join_batches": sorted({j["doj"] for j in joins}), "unknown_files": unknown})
+    dates = [r["call_date"] for r in out]
+    return {"rows": out, "stats": stats, "from": min(dates) if dates else None, "to": max(dates) if dates else None,
+            "ids_to": max((e["created"] for e in ids.values()), default=None)}
