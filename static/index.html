@@ -312,6 +312,12 @@
     grid-template-columns: minmax(220px,2fr) repeat(7, 95px);
   }
   body.pt-mode .vertical-filter > :not(#ptype-wrap){ display:none !important; }
+  body.hr-mode .vertical-filter{ display:none !important; }
+  .tree-panel.hr-tree .tree-header, .tree-panel.hr-tree .tree-row{
+    grid-template-columns: minmax(240px,2fr) repeat(7, 86px);
+  }
+  .tree-panel.hr-tree .depth-2{ cursor:default; }
+  .tree-panel.hr-tree .depth-2:hover .name-cell{ text-decoration:none; }
   .tree-panel.hl-mode .tree-header, .tree-panel.hl-mode .tree-row{
     grid-template-columns: minmax(220px,2fr) repeat(6, 88px);
   }
@@ -418,6 +424,7 @@
     <button type="button" data-view="rev">Manager Review</button>
     <button type="button" data-view="hl">Top 3 HL</button>
     <button type="button" data-view="partner">Partners</button>
+    <button type="button" data-view="hire">Hiring</button>
   </div>
   <button type="button" id="ask-claude" class="ask-claude" title="Copies the data you're looking at (this tab, period and filters) and opens Claude. Paste it there and ask anything.">Ask Claude ↗</button>
   <div id="ask-claude-modal" class="ac-modal" hidden>
@@ -568,8 +575,13 @@ const APP_PERIOD_ORDER = ['awtd', 'aw3', 'aw2', 'aw1', 'al3w', 'apm', 'amtd'];
 const APP_WEEKS = ['aw3', 'aw2', 'aw1'];
 const APP_KEYS = ['app_met', 'app_before', 'app_after', 'app_none'];
 let currentAppPeriod = 'aw1';       // latest full week
-try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl', 'partner'].includes(v)) currentView = v; }catch(e){}
+try{ const v = localStorage.getItem('dash_view'); if(['app', 'perf', 'ztp', 'act', 'rev', 'hl', 'partner', 'hire'].includes(v)) currentView = v; }catch(e){}
 let currentVertical = 'all';
+let currentHireWeek = null;          // Hiring tab: nomination week (Sunday 'YYYY-MM-DD') or 'all'
+let hireCats = [];                   // Hiring tab: TC / EM / Tele filter (empty = all)
+let hireLevel = 'ZM';
+try{ const v = JSON.parse(localStorage.getItem('hire_cats') || '[]'); if(Array.isArray(v)) hireCats = v; }catch(e){}
+try{ const v = localStorage.getItem('hire_level'); if(['ZM', 'RM', 'Location'].includes(v)) hireLevel = v; }catch(e){}
 let currentPartnerCycle = null;     // Partners tab: payout cycle 'YYYY-MM' (26th of prev month - 25th)
 let partnerTypes = [], partnerSearch = '';   // Partners tab: selected partner types (empty = all)
 let partnerZms = [], partnerRms = [];        // Partners tab: selected ZMs / RMs (empty = all)
@@ -696,6 +708,10 @@ function buildTabs(){
     const keys = partnerCycles();
     if(!keys.includes(currentPartnerCycle)) currentPartnerCycle = partnerDefaultCycle(keys);
     entries = keys.map(k => [k, partnerCycleLabel(k, true)]);
+  } else if(currentView === 'hire'){
+    const keys = hireWeeks();
+    if(currentHireWeek !== 'all' && !keys.includes(currentHireWeek)) currentHireWeek = hireDefaultWeek(keys);
+    entries = keys.map(k => [k, hireWeekLabel(k)]).concat(keys.length ? [['all', 'All weeks']] : []);
   } else if(currentView === 'hl'){
     const keys = hlPeriods();
     if(!keys.includes(currentHlPeriod)) currentHlPeriod = 'all';
@@ -706,13 +722,15 @@ function buildTabs(){
     entries = keys.map(k => [k, periodLabel(k)]);
   }
   const active = currentView === 'app' ? currentAppPeriod : currentView === 'hl' ? currentHlPeriod
-               : currentView === 'partner' ? currentPartnerCycle : currentPeriod;
+               : currentView === 'partner' ? currentPartnerCycle : currentView === 'hire' ? currentHireWeek : currentPeriod;
   entries.forEach(([key,label]) => {
     const tab = document.createElement('div');
     tab.className = 'tab' + (key === active ? ' active' : '');
     tab.textContent = label;
     tab.addEventListener('click', () => {
-      if(currentView === 'partner'){
+      if(currentView === 'hire'){
+        currentHireWeek = key;
+      } else if(currentView === 'partner'){
         currentPartnerCycle = key;
       } else if(currentView === 'hl'){
         currentHlPeriod = key;
@@ -739,16 +757,17 @@ function setView(v){
   document.getElementById('hlmeet-wrap').style.display = v === 'hl' ? 'contents' : 'none';
   // Partners are not in the ZM / RM / Location tree: show only the partner-type filter there.
   document.body.classList.toggle('pt-mode', v === 'partner');
+  document.body.classList.toggle('hr-mode', v === 'hire');
   document.getElementById('ptype-wrap').style.display = v === 'partner' ? 'contents' : 'none';
-  document.getElementById('ask-claude').style.display = v === 'partner' ? 'none' : '';
+  document.getElementById('ask-claude').style.display = (v === 'partner' || v === 'hire') ? 'none' : '';
   const tip = document.getElementById('act-tip'); if(tip) tip.style.display = 'none';
   if(dashboardData) renderAll();
 }
 
 // Dispatchers: everything that used to call renderTree()/renderFunnel()
 // now renders whichever view is active.
-function renderTree(){ if(currentView === 'partner'){ renderPartnerTree(); return; } if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
-function renderFunnel(){ if(currentView === 'partner'){ renderPartnerView(); return; } if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
+function renderTree(){ if(currentView === 'hire'){ renderHireTree(); return; } if(currentView === 'partner'){ renderPartnerTree(); return; } if(currentView === 'app') renderAppTree(); else if(currentView === 'ztp') renderZtpTree(); else if(currentView === 'act') renderActTree(); else if(currentView === 'rev') renderRevTree(); else if(currentView === 'hl') renderHlTree(); else renderPerfTree(); }
+function renderFunnel(){ if(currentView === 'hire'){ renderHireView(); return; } if(currentView === 'partner'){ renderPartnerView(); return; } if(currentView === 'app') renderAppPanel(); else if(currentView === 'ztp') renderZtpView(); else if(currentView === 'act') renderActView(); else if(currentView === 'rev') renderRevView(); else if(currentView === 'hl') renderHlView(); else renderPerfFunnel(); }
 
 function renderAll(){
   buildTabs();
@@ -2815,6 +2834,153 @@ function renderPartnerView(){
   });
 }
 
+// ---------------------------------------------------------------------
+// Hiring: ZM / RM nominations (Sun - Sat 12 pm) -> joined training on the
+// Monday after -> employee ID created. Matched on the laptop by mobile number
+// (offer ID as fallback) from the files in the HIRING folder.
+// ---------------------------------------------------------------------
+const HIRE_CATS = ['TC', 'EM', 'Tele'];
+function hireD(iso){ const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); }
+function hireIso(dt){ return dt.toISOString().slice(0, 10); }
+function hireWeekOf(iso){ const d = hireD(iso); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return hireIso(d); }   // Sunday
+function hireAdd(iso, n){ const d = hireD(iso); d.setUTCDate(d.getUTCDate() + n); return hireIso(d); }
+function hireFmt(iso, withMonth = true){ const d = hireD(iso); return d.getUTCDate() + (withMonth ? ' ' + d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' }) : ''); }
+function hireWeekLabel(w){
+  if(w === 'all') return 'All weeks';
+  const e = hireAdd(w, 6), sameM = w.slice(5, 7) === e.slice(5, 7);
+  return `Wk ${hireFmt(w, !sameM)}–${hireFmt(e)}`;
+}
+function hireRows(){ const h = dashboardData && dashboardData.hiring; return h && h.rows ? h.rows : []; }
+function hireWeeks(){ return [...new Set(hireRows().map(r => hireWeekOf(r.cd)))].sort().slice(-8); }
+function hireDefaultWeek(keys){   // latest week whose training Monday has come
+  const today = hireIso(istToday());
+  const done = keys.filter(w => hireAdd(w, 8) <= today);
+  return done.length ? done[done.length - 1] : keys[keys.length - 1];
+}
+function hireFiltered(){
+  const w = currentHireWeek;
+  return hireRows().filter(r => (!hireCats.length || hireCats.includes(r.cat)) && (w === 'all' || !w || hireWeekOf(r.cd) === w));
+}
+function hireAgg(list){
+  const a = { n: list.length, j: 0, jMon: 0, jLater: 0, jEarly: 0, id: 0, idJ: 0, idFri: 0 };
+  for(const r of list){
+    const mon = hireAdd(hireWeekOf(r.cd), 8);
+    if(r.joined){ a.j++; if(r.doj === mon) a.jMon++; else if(r.doj && r.doj > mon) a.jLater++; else a.jEarly++; }
+    if(r.idc){ a.id++; if(r.joined) a.idJ++; if(r.idc <= hireAdd(mon, 4)) a.idFri++; }
+  }
+  a.jp = pctNum(a.j, a.n); a.ip = pctNum(a.id, a.j);
+  return a;
+}
+function hireGroup(list, key){ const m = new Map(); for(const r of list){ const k = key(r) || '(not mapped)'; if(!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; }
+function hireTable(first, items, t, withSub){
+  const c = (v, ref) => v === null || ref === null ? '' : (v < ref ? 'bad' : 'good');
+  return `<table class="lead-table act-table"><thead><tr><th>${first}</th><th>Nominated</th><th>Joined</th><th>Join %</th><th>IDs created</th><th>ID %<br>(of joined)</th></tr></thead><tbody>
+    ${items.map(x => `<tr><td><div class="lead-name">${escHtml(x.name)}</div>${withSub && x.sub ? `<div class="lead-sub">${escHtml(x.sub)}</div>` : ''}</td>
+      <td>${fmtNum(x.n)}</td><td>${fmtNum(x.j)}</td><td class="${c(x.jp, t.jp)}">${fmtP(x.jp)}</td><td>${fmtNum(x.id)}</td><td class="${c(x.ip, t.ip)}">${fmtP(x.ip)}</td></tr>`).join('')
+      || '<tr><td colspan="6" style="text-align:center">No nominations</td></tr>'}</tbody></table>`;
+}
+function renderHireView(){
+  const panel = document.getElementById('funnel-panel');
+  const h = dashboardData.hiring;
+  if(!h || !h.rows || !h.rows.length){
+    panel.innerHTML = `<div class="app-empty">No hiring data yet. Put the nominations sheet, the joining report(s) and the ID creation sheet in the <code>HIRING</code> folder next to <code>daily_push.bat</code> and run it.</div>`;
+    return;
+  }
+  const w = currentHireWeek, rows = hireFiltered(), t = hireAgg(rows);
+  const mon = w && w !== 'all' ? hireAdd(w, 8) : null;
+  const batchIn = !mon || (h.batches || []).includes(mon);
+  const catBtns = `<span class="act-level">${['All'].concat(HIRE_CATS).map(k => `<button type="button" data-hire-cat="${k}" class="${(k === 'All' ? !hireCats.length : hireCats.includes(k)) ? 'active' : ''}">${k}</button>`).join('')}</span>`;
+  const cards = [
+    { label: 'Nominations', value: fmtNum(t.n), sub: w === 'all' ? `${escHtml(hireFmt(hireWeeks()[0] || h.from))} onwards` : `given ${escHtml(hireFmt(w))} – ${escHtml(hireFmt(hireAdd(w, 6)))} (Sat 12 pm)` },
+    { label: mon ? `Joined training · Mon ${hireFmt(mon)}` : 'Joined training', value: fmtNum(mon ? t.jMon : t.j),
+      sub: batchIn ? `${fmtP(pctNum(mon ? t.jMon : t.j, t.n))} of nominations${t.jLater ? ` · +${fmtNum(t.jLater)} in a later batch` : ''}${t.jEarly ? ` · +${fmtNum(t.jEarly)} in an earlier batch` : ''}` : `<b style="color:var(--bad,#c0392b)">joining report for ${escHtml(hireFmt(mon))} not uploaded yet</b>` },
+    { label: 'IDs created (till date)', value: fmtNum(t.id), sub: `${fmtP(t.ip)} of joined` },
+    { label: mon ? `IDs by Fri ${hireFmt(hireAdd(mon, 4))}` : 'IDs by Friday of training week', value: fmtNum(t.idFri), sub: `${fmtP(pctNum(t.idFri, t.j))} of joined · created by the Friday of the training week` },
+  ];
+  const weeks = hireWeeks().map(k => ({ name: hireWeekLabel(k), sub: `training ${hireFmt(hireAdd(k, 8))}`,
+    ...hireAgg(hireRows().filter(r => hireWeekOf(r.cd) === k && (!hireCats.length || hireCats.includes(r.cat)))) })).reverse();
+  const byCat = HIRE_CATS.filter(k => !hireCats.length || hireCats.includes(k)).map(k => ({ name: k, sub: '', ...hireAgg(rows.filter(r => r.cat === k)) }));
+  const lvl = hireLevel;
+  const groups = lvl === 'Location' ? hireGroup(rows, r => r.loc) : hireGroup(rows, r => lvl === 'ZM' ? r.zm : r.rm);
+  const lvlRows = [...groups.entries()].map(([k, list]) => ({ name: k,
+    sub: lvl === 'ZM' ? '' : (lvl === 'RM' ? [...new Set(list.map(r => r.zm || '—'))].join(', ') : [...new Set(list.map(r => r.rm || '—'))].join(', ')),
+    ...hireAgg(list) })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="app-note" style="margin:0">Nominations ${escHtml(h.from || '')} to ${escHtml(h.to || '')} · joining reports: ${escHtml((h.batches || []).map(b => hireFmt(b)).join(', ') || 'none')} · IDs created up to ${escHtml(h.ids_to || '—')}</span>
+      <span>${catBtns} <button type="button" class="hl-dl" id="hire-download">⬇ Download (${escHtml(hireWeekLabel(w))})</button></span>
+    </div>
+    <div class="funnel-cards">${cards.map(k => `<div class="funnel-card"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`).join('')}</div>
+    <div class="lead-grid">
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>Week-wise</h2><span class="sub">by nomination week (Sun – Sat) · joined = any training batch · red = below the selected view</span></div>
+        <div class="act-scroll">${hireTable('Nomination week', weeks, t, true)}</div>
+      </div>
+      <div class="funnel-col">
+        <div class="funnel-header"><h2>By vertical</h2><span class="sub">${escHtml(hireWeekLabel(w))}</span></div>
+        ${hireTable('Vertical', byCat, t, false)}
+      </div>
+    </div>
+    <div class="funnel-col" style="margin-top:16px">
+      <div class="funnel-header"><h2>Nominations by ${lvl}</h2>
+        <span class="act-level">${['ZM', 'RM', 'Location'].map(l => `<button type="button" data-hire-level="${l}" class="${l === lvl ? 'active' : ''}">${l}</button>`).join('')}</span>
+        <span class="sub">${escHtml(hireWeekLabel(w))} · sorted by nominations · red = below overall</span></div>
+      <div class="act-scroll">${hireTable(lvl, lvlRows, t, lvl !== 'ZM')}</div>
+    </div>
+    <p class="app-note"><b>Nominations</b> = candidates in the nominations sheet for TC (Top Cities channel), EM (Emerging Markets channel) and Tele, by the week of their call date (Sunday to Saturday). <b>Joined</b> = marked Joined (or Already Completed Training) in a joining report, or has an employee ID; the card shows those who joined on the Monday right after the nomination week, and the rest joined a later batch. <b>IDs created</b> = an employee ID appears in the ID creation sheet; <b>ID %</b> = IDs created ÷ joined. People are matched across the three files on mobile number (offer ID when the number is missing or rounded). ZM / RM come from the HC dump by the nominated location, else from the joining report. The ZM → RM → location view is at the bottom of the page.</p>`;
+  panel.querySelectorAll('[data-hire-cat]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.hireCat;
+    if(k === 'All') hireCats = []; else hireCats = hireCats.includes(k) ? hireCats.filter(x => x !== k) : hireCats.concat(k);
+    if(hireCats.length === HIRE_CATS.length) hireCats = [];
+    try{ localStorage.setItem('hire_cats', JSON.stringify(hireCats)); }catch(e){}
+    renderHireView();
+  }));
+  panel.querySelectorAll('[data-hire-level]').forEach(b => b.addEventListener('click', () => {
+    hireLevel = b.dataset.hireLevel; try{ localStorage.setItem('hire_level', hireLevel); }catch(e){}
+    renderHireView();
+  }));
+  panel.querySelector('#hire-download').addEventListener('click', () => {
+    const head = ['Nomination week', 'Call date', 'Vertical', 'ZM', 'RM', 'Location', 'Candidate', 'Offer ID', 'Joining status', 'Joined on', 'Employee ID', 'ID created on'];
+    const csv = [head].concat(rows.map(r => [hireWeekLabel(hireWeekOf(r.cd)), r.cd, r.cat, r.zm, r.rm, r.loc, r.name, r.oid, r.jst || 'Not in joining report', r.doj || '', r.eid, r.idc || '']))
+      .map(a => a.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `hiring_${w}.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+  renderHireTree();
+}
+function renderHireTree(){
+  const h = dashboardData && dashboardData.hiring;
+  if(!h || !h.rows || !h.rows.length){ contentEl.innerHTML = ''; return; }
+  const rows = hireFiltered(), t = hireAgg(rows);
+  const c = (v, ref) => v === null || ref === null ? '' : (v < ref ? 'bad' : 'good');
+  const cells = a => `<div class="num">${fmtNum(a.n)}</div><div class="num">${fmtNum(a.j)}</div><div class="num ${c(a.jp, t.jp)}">${fmtP(a.jp)}</div>
+    <div class="num">${fmtNum(a.jLater)}</div><div class="num">${fmtNum(a.id)}</div><div class="num ${c(a.ip, t.ip)}">${fmtP(a.ip)}</div><div class="num">${fmtNum(a.idFri)}</div>`;
+  const bySize = m => [...m.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  let html = `<div class="tree-panel hr-tree">
+    <div class="tree-header"><div>Name · ${escHtml(hireWeekLabel(currentHireWeek))}</div><div class="num">Nominated</div><div class="num">Joined</div>
+      <div class="num">Join %</div><div class="num">Joined later batch</div><div class="num">IDs created</div><div class="num">ID % (of joined)</div><div class="num">IDs by Fri</div></div>`;
+  for(const [zm, zl] of bySize(hireGroup(rows, r => r.zm))){
+    const zk = 'hr:' + zm, zo = expanded.zm.has(zk);
+    html += `<div class="tree-row depth-0" data-toggle="zm" data-key="${escAttr(zk)}"><div class="name-cell"><span class="caret">${zo ? '▼' : '▶'}</span>${escHtml(zm)}</div>${cells(hireAgg(zl))}</div>`;
+    if(!zo) continue;
+    for(const [rm, rl] of bySize(hireGroup(zl, r => r.rm))){
+      const rk = zk + '||' + rm, ro = expanded.rm.has(rk);
+      html += `<div class="tree-row depth-1" data-toggle="rm" data-key="${escAttr(rk)}"><div class="name-cell"><span class="caret">${ro ? '▼' : '▶'}</span>${escHtml(rm)}</div>${cells(hireAgg(rl))}</div>`;
+      if(!ro) continue;
+      for(const [loc, ll] of bySize(hireGroup(rl, r => r.loc))){
+        const cats = [...new Set(ll.map(r => r.cat))].join(', ');
+        html += `<div class="tree-row depth-2"><div class="name-cell">${escHtml(loc)} <span class="headcount-pill">${escHtml(cats)}</span></div>${cells(hireAgg(ll))}</div>`;
+      }
+    }
+  }
+  contentEl.innerHTML = html + `</div>`;
+  contentEl.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', () => {
+    const level = el.dataset.toggle, key = el.dataset.key;
+    if(expanded[level].has(key)) expanded[level].delete(key); else expanded[level].add(key);
+    renderHireTree();
+  }));
+}
 function renderHlView(){
   const panel = document.getElementById('funnel-panel');
   const meta = dashboardData.hl_meta;
